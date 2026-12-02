@@ -8,7 +8,7 @@ RUN npm run build
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-COPY package.json package-lock.json server.json glama.json LICENSE README.md ./
+COPY package.json package-lock.json server.json glama.json smithery.yaml LICENSE README.md ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY fixtures ./fixtures

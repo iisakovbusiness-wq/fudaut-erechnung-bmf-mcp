@@ -136,6 +136,12 @@ https://www.fudaut.com/de/e-rechnung-automatisieren
 Overview (English):
 https://www.fudaut.com/en/e-rechnung-automatisieren
 
+Agentic Department Operations (English):
+https://www.fudaut.com/en/agentic-operations
+
+Agentische Prozess-Transformation (Deutsch):
+https://www.fudaut.com/de/agentische-prozesse
+
 ---
 
 ## Deutsch
@@ -257,6 +263,12 @@ Wenn Ihr Betrieb vor dem `01.01.2027` eine durchgehend automatisierte Brücke zw
 
 Alle Details und Ablauf:
 https://www.fudaut.com/de/e-rechnung-automatisieren
+
+Agentische Prozess-Transformation (Deutsch):
+https://www.fudaut.com/de/agentische-prozesse
+
+Agentic Department Operations (English):
+https://www.fudaut.com/en/agentic-operations
 
 ---
 
