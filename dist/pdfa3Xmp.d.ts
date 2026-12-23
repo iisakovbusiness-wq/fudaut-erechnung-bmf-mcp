@@ -1,14 +1,14 @@
 /**
- * Werkzeug 2: check_zugferd_pdfa3_xmp
- * Analysiert PDF/A-3-Bytes oder XMP-Metadaten gezielt auf den offenen JTL-Wawi-Fehler WAWI-86919:
+ * Browser-Prüfer 2: checkZugferdPdfa3Xmp
+ * Prüft ZUGFeRD- und Factur-X-PDFs oder ihre XMP-Metadaten:
  * - PDF/A-3 Identifikation (pdfaid:part = 3, pdfaid:conformance = A/B/U)
  * - PDF/A-3 Extension Schema Deklaration (pdfaExtension:schemas für Factur-X / ZUGFeRD Namensraum
  *   inkl. aller 4 Pflichtfelder DocumentFileName, DocumentType, Version, ConformanceLevel)
- * - Gesetzte und zum Namensraum passende Versionsangabe fx:Version / zf:Version (Kern von WAWI-86919)
+ * - Gesetzte und zum Namensraum passende Versionsangabe fx:Version / zf:Version (bei JTL-Wawi unter Ticket WAWI-86919 geführt)
  * - Vorhandenes eingebettetes Rechnungs-XML (factur-x.xml / zugferd-invoice.xml / xrechnung.xml)
  * - Abgleich zwischen XMP-Angaben, eingebettetem XML und optionalen Referenzsummen.
  */
-import { ValidationSeverity } from "./bmf2026.js";
+import { type ValidationSeverity } from "./bmf2026.js";
 export interface XmpFinding {
     stufe: ValidationSeverity;
     code: string;
@@ -44,17 +44,18 @@ export interface Pdfa3XmpCheckResult {
         nettoCent: number | null;
         bruttoCent: number | null;
         zahlbetragCent: number | null;
+        xmlInhalt?: string | null;
     };
     fehlerAnzahl: number;
     warnungAnzahl: number;
     befunde: XmpFinding[];
 }
 export interface CheckZugferdXmpInput {
-    pdfBytes?: Buffer;
+    pdfBytes?: Uint8Array | ArrayBuffer;
     xmpXml?: string;
     embeddedXml?: string;
     erwartetNettoCent?: number;
     erwartetBruttoCent?: number;
     erwartetZahlbetragCent?: number;
 }
-export declare function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Pdfa3XmpCheckResult;
+export declare function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise<Pdfa3XmpCheckResult>;

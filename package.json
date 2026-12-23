@@ -1,8 +1,8 @@
 {
   "name": "fudaut-erechnung-bmf-mcp",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "mcpName": "io.github.iisakovbusiness-wq/fudaut-erechnung-bmf-mcp",
-  "description": "MIT-licensed local stdio MCP server and CLI for German E-Rechnung validation (BMF 15.10.2026 construction partial/final invoices, EN 16931), JTL-Wawi WAWI-86919 PDF/A-3 XMP checks, Shopware 6 B2B credit note math, and GAEB X83/X84/X86 to ERP-JSON parsing.",
+  "description": "Checks German e-invoices (XRechnung, ZUGFeRD, EN 16931) on your own computer, tested against verdicts of the official KoSIT validator. Command line and MCP server. Also reads ZUGFeRD metadata, Shopware credit notes and GAEB files.",
   "license": "MIT",
   "author": "Ilia Isakov, Fudaut (https://www.fudaut.com)",
   "type": "module",
@@ -21,7 +21,9 @@
     "glama.json",
     "Dockerfile",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSES/",
+    "NOTICE"
   ],
   "repository": {
     "type": "git",

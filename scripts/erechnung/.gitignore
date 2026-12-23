@@ -1,0 +1,7 @@
+# Amtliche Archive und Zwischenergebnisse, siehe README.md
+validator.jar
+config/
+suite/
+faelle/
+berichte/
+__pycache__/

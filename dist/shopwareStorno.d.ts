@@ -1,11 +1,11 @@
 /**
- * Werkzeug 3: check_shopware_storno_math
+ * Browser-Prüfer 3: checkShopwareStornoMath
  * Prüft B2B-Gutschriften, Storno-/Korrekturrechnungen (381/384), Positionen und Nachlässe/Zuschläge
  * (BG-20/BG-21 sowie BG-27/BG-28) auf Vorzeichenfehler, fehlende Bezugsrechnungen, BR-27-Verstöße
  * und Brutto-zu-Netto-Rundungsdrift > 0,01 EUR (bekannte Shopware-6-Sonderfälle).
  */
-import { ValidationSeverity } from "./bmf2026.js";
-import { NormalizedInvoice } from "./invoiceModel.js";
+import { type ValidationSeverity } from "./bmf2026.js";
+import { type NormalizedInvoice } from "./invoiceModel.js";
 export interface StornoMathFinding {
     stufe: ValidationSeverity;
     code: string;

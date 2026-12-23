@@ -1,5 +1,5 @@
 /**
- * Deterministischer, XXE-sicherer XML-Baum-Parser ohne externe Abhängigkeiten.
+ * Deterministischer, XXE-sicherer XML-Baum-Parser für Browser und Node ohne externe Abhängigkeiten.
  * Bewahrt Zeilennummern, Namensräume (xmlns) und Reihenfolge für UBL 2.1, UN/CEFACT CII, Adobe XMP und GAEB DA XML.
  */
 export interface XmlAttribute {
@@ -18,6 +18,8 @@ export interface XmlNode {
     attrList: XmlAttribute[];
     children: XmlNode[];
     text: string;
+    /** Der ungekürzte Text, nur wenn Leerraum am Rand stand: Das amtliche Programm zählt ihn bei Nachkommastellen und Skonto mit. */
+    roh?: string;
     line: number;
 }
 export declare class XmlParseError extends Error {
@@ -25,8 +27,13 @@ export declare class XmlParseError extends Error {
     readonly code: string;
     constructor(code: string, message: string, line: number);
 }
+export declare const MAX_XML_BYTES: number;
+/** Löst Zeichenverweise auf. Ein „&“, das keiner ist, macht die Datei ungültig; stehen lassen hieße, sie für lesbar zu erklären. */
 export declare function decodeXmlEntities(input: string, line?: number): string;
-/** Parst ein XML-Dokument in den Wurzelknoten; lehnt <!ENTITY (XXE / Billion Laughs) strikt ab. */
+/**
+ * Parst ein XML-Dokument in den Wurzelknoten und hält sich dabei an XML 1.0 mit Namensräumen: Was ein Prüfprogramm nicht
+ * lesen kann, wird auch hier abgelehnt. DOCTYPE und eigene Entitäten bleiben gesperrt (XXE, Billion Laughs).
+ */
 export declare function parseXmlDocument(rawInput: string): XmlNode;
 /** Erstes direktes Kind mit passendem localName. */
 export declare function childByLocal(node: XmlNode | null | undefined, localName: string): XmlNode | undefined;

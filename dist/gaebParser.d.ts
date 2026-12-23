@@ -1,13 +1,9 @@
 /**
- * Werkzeug 4: parse_gaeb_xml
+ * Browser-Prüfer 4: parseGaebXml
  * Parst GAEB DA XML (X83 Angebotsaufforderung, X84 Angebotsabgabe, X86 Auftragserteilung; Versionen 3.2 & 3.3)
- * in sauberes, deterministisches ERP-JSON:
- * - Kopfdaten (Dateiphase, Projekt, Vergabe, Auftraggeber, Auftragnehmer, Währung, OZ-Maske)
- * - Hierarchische Los-/Titel-Struktur (BoQCtgy)
- * - Alle Positionen (OZ, Menge, Einheit, EP, ausgewiesener GP, exakt berechneter GP, Kurz-/Langtext, Bedarfsstatus)
- * - Automatischer Summenabgleich je Position, je Los/Titel und für das gesamte Leistungsverzeichnis.
+ * in sauberes, deterministisches ERP-JSON inkl. OZ, Positionen und Summenprüfung.
  */
-import { ValidationSeverity } from "./bmf2026.js";
+import { type ValidationSeverity } from "./bmf2026.js";
 export interface GaebFinding {
     stufe: ValidationSeverity;
     code: string;

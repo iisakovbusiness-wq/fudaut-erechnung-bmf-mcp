@@ -1,8 +1,9 @@
 /**
  * Erzeugt deterministische, synthetische PDF/A-3-Testdateien unter fixtures/ (ohne externe Abhängigkeiten):
- *   1. zugferd-valide-pdfa3.pdf         (100 % konformes Factur-X 1.0 / ZUGFeRD 2.3 PDF/A-3b mit FlateDecode-XML)
- *   2. jtl-wawi-86919-defekt-pdfa3.pdf  (JTL-Wawi WAWI-86919 Defekt: leeres fx:Version + fehlendes pdfaExtension:schemas)
+ *   1. zugferd-valide-pdfa3.pdf         (Rechnungsdaten und XMP nach ZUGFeRD-Profil EN 16931, XML komprimiert eingebettet)
+ *   2. jtl-wawi-86919-defekt-pdfa3.pdf  (ZUGFeRD-PDF mit leerem fx:Version, JTL-Ticket WAWI-86919, und ohne pdfaExtension:schemas)
  *   3. zugferd-defekt-ohne-xml.pdf      (XMP vorhanden, aber eingebettetes factur-x.xml fehlt im PDF)
+ * Die PDF-Seite selbst ist nur ein Gerüst ohne eingebettete Schrift und Farbprofil, also kein vollständiges PDF/A-3.
  * Alle enthaltenen Stammdaten sind rein fiktive .example-Musterdaten.
  */
 
@@ -19,7 +20,7 @@ const FACTURX_VALID_XML = `<?xml version="1.0" encoding="UTF-8"?>
                           xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100">
   <rsm:ExchangedDocumentContext>
     <ram:GuidelineSpecifiedDocumentContextParameter>
-      <ram:ID>urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:en16931</ram:ID>
+      <ram:ID>urn:cen.eu:en16931:2017</ram:ID>
     </ram:GuidelineSpecifiedDocumentContextParameter>
   </rsm:ExchangedDocumentContext>
   <rsm:ExchangedDocument>
@@ -60,12 +61,24 @@ const FACTURX_VALID_XML = `<?xml version="1.0" encoding="UTF-8"?>
       <ram:BuyerReference>BEST-2026-501</ram:BuyerReference>
       <ram:SellerTradeParty>
         <ram:Name>Beispiel Industriehandel GmbH</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>12345</ram:PostcodeCode>
+          <ram:LineOne>Handelskai 12</ram:LineOne>
+          <ram:CityName>Musterstadt</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
         <ram:SpecifiedTaxRegistration>
           <ram:ID schemeID="VA">DE111222333</ram:ID>
         </ram:SpecifiedTaxRegistration>
       </ram:SellerTradeParty>
       <ram:BuyerTradeParty>
         <ram:Name>Muster Anlagenbau GmbH</ram:Name>
+        <ram:PostalTradeAddress>
+          <ram:PostcodeCode>54321</ram:PostcodeCode>
+          <ram:LineOne>Maschinenweg 7</ram:LineOne>
+          <ram:CityName>Beispielhausen</ram:CityName>
+          <ram:CountryID>DE</ram:CountryID>
+        </ram:PostalTradeAddress>
       </ram:BuyerTradeParty>
     </ram:ApplicableHeaderTradeAgreement>
     <ram:ApplicableHeaderTradeDelivery>
@@ -84,6 +97,11 @@ const FACTURX_VALID_XML = `<?xml version="1.0" encoding="UTF-8"?>
         <ram:CategoryCode>S</ram:CategoryCode>
         <ram:RateApplicablePercent>19.00</ram:RateApplicablePercent>
       </ram:ApplicableTradeTax>
+      <ram:SpecifiedTradePaymentTerms>
+        <ram:DueDateDateTime>
+          <udt:DateTimeString format="102">20261204</udt:DateTimeString>
+        </ram:DueDateDateTime>
+      </ram:SpecifiedTradePaymentTerms>
       <ram:SpecifiedTradeSettlementHeaderMonetarySummation>
         <ram:LineTotalAmount>1250.00</ram:LineTotalAmount>
         <ram:TaxBasisTotalAmount>1250.00</ram:TaxBasisTotalAmount>

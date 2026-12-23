@@ -1,17 +1,18 @@
 /**
- * Werkzeug 1: check_bmf_2026_erechnung
+ * Browser-Prüfer 1: checkBmf2026Erechnung
  * Prüft XRechnung 3.0 und ZUGFeRD 2.3 (UBL 2.1 & UN/CEFACT CII, optional direkt aus PDF/A-3) auf:
  * - EN 16931 Kern-Arithmetik (BT-106, BT-109, BT-110, BT-112, BT-115, BR-CO-10..16, BR-S-08/09)
- * - BMF-Schreiben vom 15.10.2026: Bau-/SHK-Abschlags- & Schlussrechnungen (BT-113 Vorauszahlung,
- *   Einzelaufstellung in BT-22/BT-25 oder eingebettetem Anhang BG-24), Leistungsbeschreibung (BT-153/BT-154
+ * - BMF-Schreiben vom 15.10.2026: Baugewerbe-Abschlags- & Schlussrechnungen (BT-113 Vorauszahlung,
+ *   Details in BT-22 oder ausdrücklich referenzierter eingebetteter Anhang), Leistungsbeschreibung (BT-153/BT-154
  *   bzw. referenzierter LV-Anhang in BG-24) sowie Leistungsdatum/-zeitraum (BT-72 / BG-14)
  * - Storno- und Gutschrifts-Typcodes (381 / 384 / 389) samt Bezugsrechnung (BT-25) und Vorzeichenlogik.
  */
 
-import { NormalizedInvoice, extractInvoiceModel } from "./invoiceModel.js";
+import { type NormalizedInvoice, extractInvoiceModel, erwarteterZahlbetrag } from "./invoiceModel.js";
 import { centsAlsDeutsch, centsAlsIso, prozentAufCent } from "./math.js";
-import { inspectPdfContainer } from "./pdfContainer.js";
-import { XmlParseError, parseXmlDocument } from "./xml.js";
+import { findeRechnungsXml, inspectPdfContainer, xmlText, type ExtractedPdfAttachment } from "./pdfContainer.js";
+import { zugeordnetePdfDatei } from "./anlagenPruefer.js";
+import { type XmlNode, XmlParseError, parseXmlDocument } from "./xml.js";
 
 export type ValidationSeverity = "fehler" | "warnung" | "hinweis";
 
@@ -89,30 +90,79 @@ const GENERIC_ITEM_NAMES = new Set([
   "siehe anhang",
 ]);
 
-const LV_REFERENCE_PATTERN = /\b(?:gem(?:\u0061\u0065|ä)(?:\u0073\u0073|ß)\s+lv|lt\.\s*lv|laut\s+lv|leistungsverzeichnis|gaeb|siehe\s+lv|aufma(?:\u0073\u0073|ß)liste)\b/i;
-const SCHLUSSRECHNUNG_PATTERN = /\b(?:schlussrechnung|endrechnung|schlussabrechnung|gesamtabrechnung)\b/i;
+const LV_REFERENCE_PATTERN = /\b(?:lv|leistungsverzeichnis(?:ses)?|gaeb|aufma(?:ss|ß)liste)\b/i;
+const SCHLUSSRECHNUNG_PATTERN = /\b(?:schlussrechnung|endrechnung|schlussabrechnung|gesamtabrechnung|final invoice)\b/i;
 const ABSCHLAG_PATTERN = /\b(?:abschlagsrechnung|abschlag\s*nr|(?:\d+\.)\s*abschlag|teilrechnung|a-rechnung|anzahlungsrechnung)\b/i;
-const NEGATIVE_ABSCHLAG_LINE_PATTERN = /\b(?:abzgl\.?|abz\u0075\u0065glich|abzüglich|verrechnung|bereits\s+gezahlt|vorauszahlung|abschlag|anzahlung|teilzahlung)\b/i;
+function gueltigesDatum(wert:string|null) {
+  if(!wert || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(wert) || wert.startsWith("0000-"))return false;
+  const ms=Date.parse(wert+"T00:00:00Z");
+  return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===wert;
+}
+const ZAHLUNG = /(?:^|[^\p{L}])(?:abschl(?:ag|äge)|abschlags(?:rechnung(?:en)?|zahlung(?:en)?|betrag|summe)|anzahlung(?:en|srechnung(?:en)?)?|vorauszahlung(?:en)?|teilzahlung(?:en)?|teilentgelt(?:e|en)?|prepayment(?:s)?|advance payments?)(?=$|[^\p{L}])/iu;
+
+// Exakter Vergleich ganzer Belegkennungen. Ein Satzpunkt darf folgen,
+// innerhalb von A1.5 oder A1.pdf gehört der Punkt noch zur Kennung.
+function nenntAnlage(text:string,wert:string) {
+  if(!wert)return false;
+  const zeichen=/[\p{L}\p{N}\p{M}]/u;
+  const trenner=/[._/+:\-]/u;
+  let index=text.indexOf(wert);
+  while(index!==-1) {
+    const ende=index+wert.length;
+    const vorher=text[index-1]??"",danach=text[ende]??"";
+    const links=zeichen.test(vorher)||(trenner.test(vorher)&&zeichen.test(text[index-2]??""));
+    const rechts=zeichen.test(danach)||(trenner.test(danach)&&zeichen.test(text[ende+1]??""));
+    if(!links&&!rechts)return true;
+    index=text.indexOf(wert,index+1);
+  }
+  return false;
+}
+
+function passendReferenziert(inv:NormalizedInvoice,kontext:string) {
+  const hint=kontext.toLocaleLowerCase("de");
+  return inv.anhaenge.some(a=>{
+    if(!a.hatEingebettetesObjekt || a.base64Gueltig!==true || !a.decodierteBytes)return false;
+    if(/xml|gaeb/i.test(a.mimeCode??""))return false;
+    const werte=[a.id,a.dateiname,a.beschreibung].map(t=>t?.trim().toLocaleLowerCase("de")??"");
+    const genannt=werte.some(w=>nenntAnlage(hint,w));
+    return genannt && ZAHLUNG.test(werte.join(" ").replaceAll("_"," "));
+  });
+}
 
 function istKonkreteLeistungsbeschreibung(name: string | null, beschreibung: string | null): boolean {
   const n = (name ?? "").trim();
-  const b = (beschreibung ?? "").trim();
+  // Den Verweis als eine Einheit behandeln. Der Zusatz nach "laut LV"
+  // kann beliebig viele Positionsnummern, Bereiche oder Querverweise enthalten.
+  // Nur eine eigenständige Beschreibung vor dem Verweis zählt als Leistung.
+  const ohneVerweis = (wert: string) => {
+    const fund = LV_REFERENCE_PATTERN.exec(wert);
+    if (!fund) return wert.trim();
+    const davor = wert.slice(0, fund.index).trim();
+    return davor
+      .replace(/(?:^|\s)(?:gemäß|gemaess|laut|siehe|vgl\.?|lt\.?|nach|gem\.?|entsprechend|auf\s+basis|aus)\s*(?:(?:beiliegend\S*|beigefügt\S*|anliegend\S*|dem|des|der|das|im|zum|in|unser\S*|ihr\S*)\s*)*$/iu, "")
+      .replace(/[\s,./:;#()-]+$/g, "").trim();
+  };
+  const b = ohneVerweis(beschreibung ?? "");
   if (!n) return false;
-  const lower = n.toLowerCase().replace(/[:.!?,;]+$/g, "").trim();
-  if (GENERIC_ITEM_NAMES.has(lower) && b.length < 12) {
+  const lower = ohneVerweis(n).toLowerCase().replace(/[:.!?,;]+$/g, "").trim();
+  if ((!lower || GENERIC_ITEM_NAMES.has(lower)) && b.length < 12) {
     return false;
   }
-  if (n.length < 4 && b.length < 10) {
+  if (lower.length < 4 && b.length < 10) {
     return false;
   }
   return true;
 }
 
-export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp: "XML" | "PDF_HYBRID" = "XML"): BmfCheckResult {
+export function validateInvoiceAgainstBmf2026(
+  inv: NormalizedInvoice,
+  quelleTyp: "XML" | "PDF_HYBRID" = "XML",
+  pdfAnhaenge: ExtractedPdfAttachment[] = [],
+): BmfCheckResult {
   const befunde: BmfFinding[] = [];
   const waehrung = inv.waehrung ?? "EUR";
 
-  // 0. Ungueltige Zahlenformate (z. B. Komma statt Punkt)
+  // 0. Ungültige Zahlenformate (z. B. Komma statt Punkt)
   for (const ung of inv.summen.ungueltigeZahlenfelder) {
     befunde.push({
       stufe: "fehler",
@@ -133,9 +183,11 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
       meldung: "Rechnungsnummer (BT-1) fehlt.",
     });
   }
-  if (!inv.ausstellungsdatum || !/^\d{4}-\d{2}-\d{2}$/.test(inv.ausstellungsdatum)) {
+  // Ein UBL-Datum darf eine Zeitzone tragen. In CII prüft das amtliche Programm nur die Schreibweise, nicht den Kalender.
+  const ausgestellt = inv.ausstellungsdatum?.replace(/(?:Z|[+-]\d{2}:\d{2})$/, "") ?? null;
+  if (!gueltigesDatum(ausgestellt)) {
     befunde.push({
-      stufe: "fehler",
+      stufe: inv.syntax === "CII" && /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(ausgestellt ?? "") ? "warnung" : "fehler",
       code: "EN16931_BT2_UNGUELTIG",
       feld: "BT-2",
       zeile: inv.wurzelZeile,
@@ -161,11 +213,11 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
   }
   if (!inv.profilId) {
     befunde.push({
-      stufe: "warnung",
+      stufe: "fehler",
       code: "EN16931_BT24_FEHLT",
       feld: "BT-24",
       zeile: inv.wurzelZeile,
-      meldung: "Spezifikationskennung (BT-24 CustomizationID / GuidelineID) fehlt.",
+      meldung: "Spezifikationskennung (BT-24 CustomizationID / GuidelineID) fehlt (BR-01).",
     });
   }
   if (inv.positionen.length === 0) {
@@ -177,7 +229,54 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
       meldung: "Die Rechnung enthält keine Rechnungspositionen (BG-25, Regel BR-16).",
     });
   }
-  if (!inv.verkaeuferUstId && !inv.verkaeuferSteuernummer) {
+  // EN 16931 BR-06/07 und UBL-SR-43. Für die XRechnung 3.x kommen
+  // die deutschen Pflichtgruppen und die beiden elektronischen Adressen hinzu.
+  // Auszug aus der KoSIT-Konfiguration 3.0.2 vom 31.08.2026, kein Vollvalidator.
+  if (!inv.verkaeuferName?.trim()) befunde.push({
+    stufe:"fehler", code:"EN16931_BR06_VERKAEUFER", feld:"BT-27", zeile:inv.wurzelZeile,
+    meldung:"Der vollständige Name des Verkäufers fehlt. Prüfen Sie den Firmennamen im Rechnungsprogramm (BR-06).",
+  });
+  if (!inv.kaeuferName?.trim()) befunde.push({
+    stufe:"fehler", code:"EN16931_BR07_KAEUFER", feld:"BT-44", zeile:inv.wurzelZeile,
+    meldung:"Der vollständige Name des Käufers fehlt. Prüfen Sie die Stammdaten des Rechnungsempfängers (BR-07).",
+  });
+  if(inv.kopf.verkaeuferSchemaFehlt) befunde.push({
+    stufe:"fehler",code:"EN16931_BR62_SCHEMA",feld:"BT-34",zeile:inv.wurzelZeile,
+    meldung:"Bei der elektronischen Adresse des Verkäufers fehlt das Kennungsschema (BR-62).",
+  });
+  if(inv.kopf.kaeuferSchemaFehlt) befunde.push({
+    stufe:"fehler",code:"EN16931_BR63_SCHEMA",feld:"BT-49",zeile:inv.wurzelZeile,
+    meldung:"Bei der elektronischen Adresse des Käufers fehlt das Kennungsschema (BR-63).",
+  });
+  for (const zeile of inv.kopf.ungueltigeUblBelege) befunde.push({
+    stufe:"fehler", code:"UBL_SR43_BELEG", feld:"BG-24", zeile,
+    meldung:"Prüfen Sie Dokumenttyp und ID-Schema der Referenz. Bei einer gewöhnlichen UBL-Anlage entfallen beide Angaben (UBL-SR-43).",
+  });
+  if (/(?:^|:)xrechnung_3\.\d+(?:\.\d+)?(?:$|#)/i.test(inv.profilId??"")) {
+    if (!inv.geschaeftsprozessId?.trim()) befunde.push({
+      stufe:"fehler", code:"XR_BT23_PROZESS", feld:"BT-23", zeile:inv.wurzelZeile,
+      meldung:"Die Kennung für den Geschäftsprozess fehlt. Prüfen Sie die Profileinstellungen des Exports.",
+    });
+    if (!inv.kopf.verkaeuferAdresse) befunde.push({
+      stufe:"fehler", code:"XR_BT34_ADRESSE", feld:"BT-34", zeile:inv.wurzelZeile,
+      meldung:"Die elektronische Adresse des Verkäufers fehlt. Hinterlegen Sie die Adresse mit dem zugehörigen Kennungsschema.",
+    });
+    if (!inv.kopf.kaeuferAdresse) befunde.push({
+      stufe:"fehler", code:"XR_BT49_ADRESSE", feld:"BT-49", zeile:inv.wurzelZeile,
+      meldung:"Die elektronische Adresse des Käufers fehlt. Hinterlegen Sie die Adresse mit dem zugehörigen Kennungsschema.",
+    });
+    if (!inv.kopf.zahlung) befunde.push({
+      stufe:"fehler", code:"XR_BG16_ZAHLUNG", feld:"BG-16", zeile:inv.wurzelZeile,
+      meldung:"Ergänzen Sie die Zahlungsanweisungen mit dem Code für die vereinbarte Zahlungsart.",
+    });
+    if (!inv.kopf.kontakt) befunde.push({
+      stufe:"fehler", code:"XR_BG6_KONTAKT", feld:"BG-6", zeile:inv.wurzelZeile,
+      meldung:"Die Kontaktangaben des Verkäufers sind unvollständig. Prüfen Sie Name oder Abteilung, Telefon und E-Mail.",
+    });
+  }
+  // § 14 UStG gilt für steuerbare Umsätze eines Leistenden in Deutschland; ein Steuervertreter nennt seine eigene USt-IdNr. (BT-63).
+  const nichtSteuerbar = inv.steuerAufschluesselung.length > 0 && inv.steuerAufschluesselung.every((s) => s.kategorie === "O");
+  if (!inv.verkaeuferUstId && !inv.verkaeuferSteuernummer && !inv.steuervertreterUstId && !nichtSteuerbar && (inv.verkaeuferLand ?? "DE") === "DE") {
     befunde.push({
       stufe: "fehler",
       code: "USTG_STEUERNUMMER_FEHLT",
@@ -203,7 +302,6 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
   const bt107 = s.nachlaesseSummeCent ?? 0;
   const bt108 = s.zuschlaegeSummeCent ?? 0;
   const bt113 = s.vorausbezahltCent ?? 0;
-  const bt114 = s.rundungsbetragCent ?? 0;
 
   if (s.positionenNettoSummeCent === null) {
     befunde.push({ stufe: "fehler", code: "EN16931_BT106_FEHLT", feld: "BT-106", zeile: inv.wurzelZeile, meldung: "Summe der Positionsnettobeträge (BT-106) fehlt." });
@@ -230,45 +328,51 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
     });
   }
 
-  // Dokumentnachlaesse / Zuschläge Vorzeichen & Summe (BR-CO-11 / BR-CO-12)
+  // Dokumentnachlässe / Zuschläge Vorzeichen & Summe (BR-CO-11 / BR-CO-12)
+  const umgekehrt = (s.bruttoSummeCent ?? s.steuerbasisSummeCent ?? 0) < 0; // Korrektur: Jeder Betrag ist umgedreht
   for (const dn of inv.dokumentNachlaesse) {
-    if (dn.betragCent < 0) {
+    if (dn.betragCent < 0 && !umgekehrt) {
       befunde.push({
-        stufe: "fehler",
+        stufe: "warnung",
         code: "VORZEICHEN_RABATT_NEGATIV",
         feld: "BG-20",
         zeile: dn.zeile,
-        meldung: `Dokumenten-Nachlass (BG-20) hat negativen Betrag (${centsAlsDeutsch(dn.betragCent, waehrung)}). Nachlässe müssen positiv eingetragen werden, da sie von BT-106 abgezogen werden.`,
+        meldung: `Dokumenten-Nachlass (BG-20) hat negativen Betrag (${centsAlsDeutsch(dn.betragCent, waehrung)}). Weil Nachlässe abgezogen werden, erhöht ein negativer Nachlass die Rechnung.`,
       });
     }
   }
-  if (bt107 < 0) {
+  if (bt107 < 0 && !umgekehrt) {
     befunde.push({
-      stufe: "fehler",
+      stufe: "warnung",
       code: "VORZEICHEN_BT107_NEGATIV",
       feld: "BT-107",
       zeile: s.nachlaesseZeile,
       meldung: `Summe der Nachlässe BT-107 ist negativ (${centsAlsDeutsch(bt107, waehrung)}); doppelte Negation erhöht die Steuerbasis statt sie zu mindern.`,
     });
   }
+  // Die Summe fehlt zusammen mit den Einzelbeträgen oder stimmt mit ihnen überein, etwas Drittes lässt die Norm nicht zu.
   const summeBg20 = inv.dokumentNachlaesse.reduce((a, x) => a + x.betragCent, 0);
-  if (s.nachlaesseSummeCent !== null && inv.dokumentNachlaesse.length > 0 && summeBg20 !== s.nachlaesseSummeCent) {
+  if (s.nachlaesseSummeCent === null ? inv.dokumentNachlaesse.length > 0 : summeBg20 !== s.nachlaesseSummeCent) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_11_BT107_SUMME",
       feld: "BT-107",
-      zeile: s.nachlaesseZeile,
-      meldung: `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein.`,
+      zeile: s.nachlaesseSummeCent === null ? inv.dokumentNachlaesse[0]!.zeile : s.nachlaesseZeile,
+      meldung: s.nachlaesseSummeCent === null
+        ? `Die Rechnung enthält Nachlässe über ${centsAlsDeutsch(summeBg20, waehrung)}, ihre Summe fehlt in BT-107 (BR-CO-11).`
+        : `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein.`,
     });
   }
   const summeBg21 = inv.dokumentZuschlaege.reduce((a, x) => a + x.betragCent, 0);
-  if (s.zuschlaegeSummeCent !== null && inv.dokumentZuschlaege.length > 0 && summeBg21 !== s.zuschlaegeSummeCent) {
+  if (s.zuschlaegeSummeCent === null ? inv.dokumentZuschlaege.length > 0 : summeBg21 !== s.zuschlaegeSummeCent) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_12_BT108_SUMME",
       feld: "BT-108",
-      zeile: s.zuschlaegeZeile,
-      meldung: `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein.`,
+      zeile: s.zuschlaegeSummeCent === null ? inv.dokumentZuschlaege[0]!.zeile : s.zuschlaegeZeile,
+      meldung: s.zuschlaegeSummeCent === null
+        ? `Die Rechnung enthält Zuschläge über ${centsAlsDeutsch(summeBg21, waehrung)}, ihre Summe fehlt in BT-108 (BR-CO-12).`
+        : `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein.`,
     });
   }
 
@@ -304,7 +408,8 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
       const diff = Math.abs(erwartetSteuer - st.steuerCent);
       if (diff > 1) {
         befunde.push({
-          stufe: "fehler",
+          // BR-CO-17 lässt Abweichungen unter einem Euro zu und vergleicht ohne Vorzeichen.
+          stufe: Math.abs(Math.abs(erwartetSteuer) - Math.abs(st.steuerCent)) >= 100 ? "fehler" : "warnung",
           code: "EN16931_STEUERBETRAG_RECHENFEHLER",
           feld: "BT-117",
           zeile: st.zeile,
@@ -319,7 +424,8 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
     const erwartetBt112 = s.steuerbasisSummeCent + bt110;
     if (erwartetBt112 !== s.bruttoSummeCent) {
       befunde.push({
-        stufe: "fehler",
+        // In CII lässt das amtliche Programm auch Brutto gleich Netto durchgehen, selbst wenn eine Steuer ausgewiesen ist.
+        stufe: inv.syntax === "CII" && s.bruttoSummeCent === s.steuerbasisSummeCent ? "warnung" : "fehler",
         code: "EN16931_BR_CO_15_BT112_BRUTTO",
         feld: "BT-112",
         zeile: s.bruttoZeile,
@@ -328,21 +434,23 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
     }
   }
 
-  // BR-CO-16: BT-115 == BT-112 - BT-113 + BT-114
-  if (s.bruttoSummeCent !== null && s.zahlbetragCent !== null) {
-    const erwartetBt115 = s.bruttoSummeCent - bt113 + bt114;
-    if (erwartetBt115 !== s.zahlbetragCent) {
-      befunde.push({
-        stufe: "fehler",
-        code: "EN16931_BR_CO_16_BT115_ZAHLBETRAG",
-        feld: "BT-115",
-        zeile: s.zahlbetragZeile,
-        meldung: `Zahlbetrag BT-115 (${centsAlsDeutsch(s.zahlbetragCent, waehrung)}) entspricht nicht BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) minus Vorauszahlung BT-113 (${centsAlsDeutsch(bt113, waehrung)}) plus Rundung BT-114 (${centsAlsDeutsch(bt114, waehrung)}) = ${centsAlsDeutsch(erwartetBt115, waehrung)}.`,
-      });
-    }
+  for(const z of s.fremd?.fehler??[])befunde.push({
+    stufe:"fehler",code:"XR_DEX09_ANGABEN",feld:"BG-DEX-09",zeile:z,
+    meldung:"Prüfen Sie Art, Beschreibung und Betrag der Fremdforderung. Verwenden Sie die Rechnungswährung und höchstens zwei Nachkommastellen.",
+  });
+  const erwartetBt115=erwarteterZahlbetrag(s);
+  if (erwartetBt115!==null && s.zahlbetragCent!==null && erwartetBt115!==s.zahlbetragCent) {
+    const erweiterung=s.fremd?(" plus Fremdforderungen "+centsAlsDeutsch(s.fremd.summe,waehrung)):"";
+    befunde.push({
+      stufe:"fehler",
+      code:s.fremd?"XR_DEX09_ZAHLBETRAG":"EN16931_BR_CO_16_BT115_ZAHLBETRAG",
+      feld:"BT-115",
+      zeile:s.zahlbetragZeile,
+      meldung:`Der Zahlbetrag BT-115 stimmt nicht. Bruttobetrag minus Zahlungen plus Rundung${erweiterung} ergibt ${centsAlsDeutsch(erwartetBt115,waehrung)}.`,
+    });
   }
 
-  // 3. BMF-Schreiben 15.10.2026: Bau-/SHK-Abschlagsrechnungen & Schlussrechnungen (BT-113, BT-22, BT-25, BG-24)
+  // 3. BMF-Schreiben 15.10.2026: Baugewerbe-Abschlagsrechnungen & Schlussrechnungen (BT-113, BT-22, BT-25, BG-24)
   const alleNotizenText = inv.notizen.map((n) => n.text).join("\n");
   const allePosText = inv.positionen.map((p) => `${p.name ?? ""} ${p.beschreibung ?? ""}`).join("\n");
   const volltextKontext = `${alleNotizenText}\n${allePosText}`;
@@ -360,87 +468,97 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
     ABSCHLAG_PATTERN.test(volltextKontext) ||
     LV_REFERENCE_PATTERN.test(volltextKontext);
 
-  // Pruefe unzulaessige Minus-Positionen zur Abschlagsverrechnung statt BT-113 / Anhang
+  // Der technische Treffer belegt nur, dass Daten eingebettet sind. Ob eine Anlage die jeweilige
+  // Leistung tatsächlich aufschlüsselt, muss ein Mensch anhand ihres Inhalts prüfen.
+  const hatLesbarenKandidaten = inv.anhaenge.some(a => {
+    const lokal = a.hatEingebettetesObjekt && a.base64Gueltig !== false && (a.decodierteBytes ?? 0) > 0;
+    const pdf = lokal ? undefined : zugeordnetePdfDatei(a, pdfAnhaenge);
+    if (!lokal && !pdf) return false;
+    // Eine maschinenlesbare Zusatzdatei allein belegt keine menschenlesbare Aufstellung.
+    const mime = (lokal ? a.mimeCode : pdf?.mimeType)?.toLowerCase() ?? "";
+    return !/xml|gaeb/.test(mime) && !/\.(?:xml|[xdp]8\d)$/i.test(pdf?.dateiname ?? a.dateiname ?? "");
+  });
+
+  // Prüfe Minuspositionen bei der Verrechnung von Abschlägen.
+  const zahlungsbezug=passendReferenziert(inv,volltextKontext);
   const negativeAbschlagPositionen = inv.positionen.filter(
-    (p) => (p.zeilenNettoCent ?? 0) < 0 && NEGATIVE_ABSCHLAG_LINE_PATTERN.test(`${p.name ?? ""} ${p.beschreibung ?? ""}`),
+    (p) => (p.zeilenNettoCent ?? 0) < 0 && ZAHLUNG.test(`${p.name ?? ""} ${p.beschreibung ?? ""}`),
   );
   if (negativeAbschlagPositionen.length > 0 && bt113 === 0) {
     const erste = negativeAbschlagPositionen[0]!;
     befunde.push({
-      stufe: "fehler",
+      stufe: zahlungsbezug ? "hinweis" : "warnung",
       code: "BMF_2026_BT113_FEHLT_BEI_ABSCHLAGSABZUG",
       feld: "BT-113",
       zeile: erste.zeile,
-      meldung: `Position "${erste.id}" zieht vereinnahmte Abschläge als Minusposition (${centsAlsDeutsch(erste.zeilenNettoCent ?? 0, waehrung)}) ab, während BT-113 (Paid amount) auf 0,00 steht. Laut BMF-Schreiben vom 15.10.2026 (Übergangsregelung bis 30.06.2030) gehört der Abzug vereinnahmter Teilentgelte in BT-113 samt Einzelaufstellung in BT-22 oder als referenzierter Anhang in BG-24.`,
+      meldung: `Position "${erste.id}" erfasst einen möglichen Abschlag als Minusbetrag (${centsAlsDeutsch(erste.zeilenNettoCent ?? 0, waehrung)}). Prüfen Sie die Endrechnung. Das BMF akzeptiert bis zum 30.06.2030 die Summe in BT-113 mit Details in BT-22 oder die Absetzung in einem geeigneten eingebetteten Anhang mit ausdrücklichem Verweis im XML.`,
     });
   }
 
-  // Schlussrechnung erwaehnt Abschläge, hat aber weder BT-113 > 0 noch Vorrechnungs-/Anhang-Aufstellung
+  // Bei Endrechnungen kann eine ausdrücklich referenzierte Anlage die Aufstellung enthalten.
   if (
-    (inv.typcode === "877" || SCHLUSSRECHNUNG_PATTERN.test(alleNotizenText)) &&
+    (["876","877"].includes(inv.typcode??"") || SCHLUSSRECHNUNG_PATTERN.test(alleNotizenText)) &&
     bt113 === 0 &&
     negativeAbschlagPositionen.length === 0 &&
-    ABSCHLAG_PATTERN.test(volltextKontext)
+    ZAHLUNG.test(volltextKontext)
   ) {
     befunde.push({
-      stufe: "fehler",
+      stufe: zahlungsbezug ? "hinweis" : "warnung",
       code: "BMF_2026_BT113_FEHLT",
       feld: "BT-113",
       zeile: s.zahlbetragZeile,
-      meldung: "Schlussrechnung verweist auf vorangegangene Abschläge, weist aber keinen vorausbezahlten Betrag in BT-113 (PrepaidAmount / TotalPrepaidAmount) aus.",
+      meldung: "Die Schlussrechnung erwähnt Abschläge. Prüfen Sie die erhaltenen Zahlungen und deren Absetzung in BT-113 oder einer ausdrücklich genannten, eingebetteten Aufstellung.",
     });
   }
 
-  // Wenn BT-113 > 0 gesetzt ist: BMF 15.10.2026 verlangt Variante 1 (Details in BT-22 / BT-25) ODER Variante 2 (eingebetteter/referenzierter Anhang BG-24)
-  if (bt113 > 0) {
-    const hatAufstellungInBt22 = inv.notizen.some((n) =>
-      /(?:abschlag|teilrechnung|anzahlung|rechnungs?-?nr|vom\s+\d|ust|mwst|\d+[.,]\d{2})/i.test(n.text) && n.text.length >= 20,
-    );
-    const hatVorrechnungenBt25 = inv.vorherigeRechnungen.length > 0;
-    const hatAufstellungsAnhangBg24 = inv.anhaenge.some(
-      (a) => a.hatEingebettetesObjekt || Boolean(a.dateiname) || Boolean(a.id),
-    );
-    if (!hatAufstellungInBt22 && !hatVorrechnungenBt25 && !hatAufstellungsAnhangBg24) {
-      befunde.push({
-        stufe: "fehler",
-        code: "BMF_2026_ABSCHLAG_AUFSTELLUNG_FEHLT",
-        feld: "BT-22/BG-24",
-        zeile: s.vorausbezahltZeile,
-        meldung: `BT-113 setzt ${centsAlsDeutsch(bt113, waehrung)} ab, aber es fehlt sowohl die Einzelaufstellung der Teilentgelte in BT-22/BT-25 als auch ein referenzierter Anhang in BG-24 (BMF-Schreiben vom 15.10.2026, § 14 Abs. 5 UStG).`,
-      });
-    }
+  // BMF 15.10.2026 Rn. 3 und 4. BT-25 allein belegt keine Details zu bereits erhaltenen Beträgen.
+  // Nur bei einem Anhaltspunkt für eine Endrechnung fragen. BT-113 ist auch für andere Zahlungen zulässig.
+  if (bt113 > 0 && (["876", "877"].includes(inv.typcode ?? "") || SCHLUSSRECHNUNG_PATTERN.test(volltextKontext))) {
+    // Datum, Betrag oder Vorrechnungsnummer für sich belegen keine Einzelaufstellung.
+    // Auch beim Treffer bleibt die Vollständigkeit eine inhaltliche Frage.
+    const moeglicheAufstellung = inv.notizen.some(n => {
+      const ohneDaten = n.text.replace(/\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b/g, " ");
+      return ZAHLUNG.test(ohneDaten)
+        && /(?:^|[^\d.,])\d+(?:[.,]\d{3})*[.,]\d{2}(?![\d.,])/u.test(ohneDaten);
+    });
+    const kandidat = moeglicheAufstellung || zahlungsbezug;
+    befunde.push({
+      stufe: kandidat ? "hinweis" : "warnung",
+      code: kandidat ? "BMF_2026_ABSCHLAG_AUFSTELLUNG_PRUEFEN" : "BMF_2026_ABSCHLAG_AUFSTELLUNG_FEHLT",
+      feld: "BT-22/BG-24",
+      zeile: s.vorausbezahltZeile,
+      meldung: `BT-113 enthält ${centsAlsDeutsch(bt113, waehrung)}. ${kandidat ? "Die Vollständigkeit der Einzelangaben ist noch zu prüfen." : "Der Prüfer erkennt dazu keine Aufstellung."} Prüfen Sie die Details in BT-22 oder die Absetzung in einem geeigneten eingebetteten Anhang mit ausdrücklichem Verweis im XML.`,
+    });
   }
 
-  // 4. BMF-Schreiben 15.10.2026: Strukturierte Leistungsbeschreibung (BT-153 / BT-154 / BG-24 LV-Anhang)
-  const hatLvAnhangBg24 = inv.anhaenge.some(
-    (a) => a.hatEingebettetesObjekt || Boolean(a.dateiname) || Boolean(a.uri) || Boolean(a.id),
-  );
-
+  // BMF 15.10.2026, Rn. 14: Die inhaltliche Eignung eines Anhangs ist maschinell nicht belegt.
   for (const pos of inv.positionen) {
     const kombiText = `${pos.name ?? ""} ${pos.beschreibung ?? ""}`;
     const verweistAufLv = LV_REFERENCE_PATTERN.test(kombiText);
+    const pauschal = !istKonkreteLeistungsbeschreibung(pos.name, pos.beschreibung);
 
-    if (verweistAufLv && !hatLvAnhangBg24) {
+    if (verweistAufLv) {
       befunde.push({
-        stufe: "fehler",
-        code: "BMF_2026_BG24_LV_ANHANG_FEHLT",
+        // Ein Verstoß gegen das BMF-Schreiben ist kein Fehler der Datei: Sie bleibt eine E-Rechnung (Rn. 22 und 23), das amtliche Programm prüft ihn nicht.
+        stufe: hatLesbarenKandidaten || !pauschal ? "hinweis" : "warnung",
+        code: hatLesbarenKandidaten ? "BMF_2026_LV_AUFSCHLUESSELUNG_PRUEFEN" : "BMF_2026_BG24_LV_ANHANG_FEHLT",
         feld: "BG-24",
         zeile: pos.zeile,
-        meldung: `Position "${pos.id}" verweist auf ein externes Leistungsverzeichnis/Aufmaß ("${(pos.name ?? "").trim()}"), aber BG-24 (AdditionalDocumentReference / AdditionalReferencedDocument) enthält keinen LV-Anhang. BMF 15.10.2026 laesst Gewerke-Hauptsummen im XML nur mit klar referenziertem LV-Anhang zu.`,
+        meldung: `Position "${pos.id}" enthält einen möglichen Verweis auf ein Leistungsverzeichnis. ${hatLesbarenKandidaten ? "Bitte prüfen Sie den Inhalt der Anlage." : "Der Prüfer erkennt keine geeignete eingebettete Aufstellung."} Bei Bauleistungen mit bloßen Gewerksummen muss das XML eindeutig auf die eingebettete, menschenlesbare Aufschlüsselung nach dem Leistungsverzeichnis verweisen.`,
       });
     }
 
-    if (!istKonkreteLeistungsbeschreibung(pos.name, pos.beschreibung) && !hatLvAnhangBg24) {
+    if (pauschal && !hatLesbarenKandidaten) {
       befunde.push({
-        stufe: "fehler",
+        stufe: "warnung", // Ob die Beschreibung genügt, entscheidet der Leser, nicht das Programm.
         code: "BMF_2026_LEISTUNGSBESCHREIBUNG_PAUSCHAL",
         feld: "BT-153",
         zeile: pos.zeile,
-        meldung: `Position "${pos.id}" enthält eine pauschale oder leere Leistungsbezeichnung ("${(pos.name ?? "").trim()}") ohne Detailbeschreibung (BT-154) und ohne referenzierten Anhang (BG-24). Nach BMF-Schreiben vom 15.10.2026 reichen unkonkrete Sammelbegriffe ab 01.01.2027 für den automatisierten Vorsteuercheck nicht aus.`,
+        meldung: `Prüfen Sie die kurze Leistungsbeschreibung in Position "${pos.id}" ("${(pos.name ?? "").trim()}"). Ergänzen Sie bei Bedarf die konkrete Leistung im strukturierten Teil der Rechnung.`,
       });
     }
 
-    if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < 0n) {
+    if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
       befunde.push({
         stufe: "fehler",
         code: "EN16931_BR27_NETTOPREIS_NEGATIV",
@@ -452,11 +570,12 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
   }
 
   // 5. Storno- und Gutschrifts-Logik (381 / 384 / 389 vs. 380 mit negativem Gesamtbetrag)
-  const istKorrekturOderGutschrift = inv.typcode === "381" || inv.typcode === "384" || inv.typcode === "389" || inv.syntax === "UBL_CREDIT_NOTE";
+  const istKorrekturOderGutschrift =
+    inv.typcode === "381" || inv.typcode === "384" || inv.typcode === "389" || inv.syntax === "UBL_CREDIT_NOTE" || (s.bruttoSummeCent??0)<0;
 
   if ((inv.typcode === "381" || inv.typcode === "384") && inv.vorherigeRechnungen.length === 0) {
     befunde.push({
-      stufe: "fehler",
+      stufe: "warnung",
       code: "BMF_2026_STORNO_BEZUGSRECHNUNG_FEHLT",
       feld: "BT-25",
       zeile: inv.typcodeZeile,
@@ -464,23 +583,14 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
     });
   }
 
-  if (inv.typcode === "380" && (s.bruttoSummeCent ?? 0) < 0) {
-    befunde.push({
-      stufe: "fehler",
-      code: "BMF_2026_STORNO_TYPCODE_FALSCH",
-      feld: "BT-3",
-      zeile: inv.typcodeZeile,
-      meldung: `Rechnung mit Typcode 380 (Handelsrechnung) weist einen negativen Bruttogesamtbetrag (${centsAlsDeutsch(s.bruttoSummeCent ?? 0, waehrung)}) aus. Stornos und Rechnungskorrekturen müssen Typcode 381 oder 384 samt Bezugsrechnung (BT-25) verwenden.`,
-    });
-  }
-
+  // Eine negative Menge kann bei Typ 380 eine Gutschrift abbilden (Peppol BIS 5.6.2).
   if (inv.typcode === "389" && /storno|korrektur|gutschrift\s+zu\s+rechnung/i.test(volltextKontext)) {
     befunde.push({
       stufe: "warnung",
       code: "BMF_2026_TYPCODE_389_VERWECHSLUNG",
       feld: "BT-3",
       zeile: inv.typcodeZeile,
-      meldung: "Typcode 389 bezeichnet die umsatzsteuerliche Gutschrift (Abrechnung durch den Leistungsempfaenger nach § 14 Abs. 2 S. 2 UStG), nicht die kaufmännische Rechnungskorrektur/Storno (381 oder 384).",
+      meldung: "Typcode 389 bezeichnet die umsatzsteuerliche Gutschrift (Abrechnung durch den Leistungsempfänger nach § 14 Abs. 2 S. 2 UStG), nicht die kaufmännische Rechnungskorrektur/Storno (381 oder 384).",
     });
   }
 
@@ -519,122 +629,120 @@ export function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, quelleTyp:
   };
 }
 
-/** Einstiegspunkt für XML-String oder hybriden PDF/A-3-Puffer. */
-export function checkBmf2026Erechnung(input: { xml?: string; pdfBytes?: Buffer }): BmfCheckResult {
-  let xmlContent = input.xml;
-  let quelleTyp: "XML" | "PDF_HYBRID" = "XML";
+/** Fehler zuerst, dann Warnungen, dann Hinweise. Innerhalb einer Stufe bleibt die Reihenfolge der Prüfung. */
+export function nachSchwere<T extends { stufe: ValidationSeverity }>(befunde: readonly T[]): T[] {
+  const rang = { fehler: 0, warnung: 1, hinweis: 2 };
+  return [...befunde].sort((a, b) => rang[a.stufe] - rang[b.stufe]);
+}
 
-  if (!xmlContent && input.pdfBytes) {
-    quelleTyp = "PDF_HYBRID";
-    const pdfInfo = inspectPdfContainer(input.pdfBytes);
-    if (!pdfInfo.istPdf) {
-      return {
-        ok: false,
-        quelleTyp,
-        syntax: null,
-        profilId: null,
-        rechnungsnummer: null,
-        ausstellungsdatum: null,
-        typcode: null,
-        istBauOderAbschlagKontext: false,
-        istSchlussrechnung: false,
-        istKorrekturOderGutschrift: false,
-        waehrung: "EUR",
-        summen: {
-          bt106PositionenNettoCent: null,
-          bt107NachlaesseCent: 0,
-          bt108ZuschlaegeCent: 0,
-          bt109SteuerbasisCent: null,
-          bt110SteuerCent: null,
-          bt112BruttoCent: null,
-          bt113VorausbezahltCent: 0,
-          bt115ZahlbetragCent: null,
-          zahlbetragDeutsch: null,
-          zahlbetragIso: null,
-        },
-        positionenAnzahl: 0,
-        anhaengeAnzahl: 0,
-        fehlerAnzahl: 1,
-        warnungAnzahl: 0,
-        befunde: [{ stufe: "fehler", code: "PDF_KEIN_GUELTIGES_DOKUMENT", feld: "PDF", zeile: 1, meldung: "Die übergebene PDF-Datei besitzt keinen gültigen %PDF-Header." }],
-      };
-    }
-    const rechnungsAnhang = pdfInfo.anhaenge.find((a) => /\.xml$/i.test(a.dateiname)) ?? pdfInfo.anhaenge[0];
-    if (!rechnungsAnhang) {
-      return {
-        ok: false,
-        quelleTyp,
-        syntax: null,
-        profilId: null,
-        rechnungsnummer: null,
-        ausstellungsdatum: null,
-        typcode: null,
-        istBauOderAbschlagKontext: false,
-        istSchlussrechnung: false,
-        istKorrekturOderGutschrift: false,
-        waehrung: "EUR",
-        summen: {
-          bt106PositionenNettoCent: null,
-          bt107NachlaesseCent: 0,
-          bt108ZuschlaegeCent: 0,
-          bt109SteuerbasisCent: null,
-          bt110SteuerCent: null,
-          bt112BruttoCent: null,
-          bt113VorausbezahltCent: 0,
-          bt115ZahlbetragCent: null,
-          zahlbetragDeutsch: null,
-          zahlbetragIso: null,
-        },
-        positionenAnzahl: 0,
-        anhaengeAnzahl: 0,
-        fehlerAnzahl: 1,
-        warnungAnzahl: 0,
-        befunde: [{ stufe: "fehler", code: "PDFA3_EMBEDDED_XML_FEHLT", feld: "PDF/EmbeddedFiles", zeile: 1, meldung: "Im hybriden PDF wurde keine eingebettete E-Rechnungs-XML-Datei gefunden." }],
-      };
-    }
-    xmlContent = rechnungsAnhang.inhaltUtf8;
-  }
+/** Ergänzt die Prüfung am XML-Baum: Aufbau, Pflichtangaben, Codelisten und Steueraufschlüsselung. */
+async function mitPflichtangaben(ergebnis: BmfCheckResult, root: XmlNode): Promise<BmfCheckResult> {
+  const { pruefePflichtangaben } = await import("./pflichtangaben.js"); // erst bei einer Prüfung laden, die amtlichen Listen sind groß
+  const befunde = nachSchwere([...ergebnis.befunde, ...pruefePflichtangaben(root, ergebnis.profilId, new Set(ergebnis.befunde.map((b) => b.code)))]);
+  const zaehle = (stufe: ValidationSeverity) => befunde.filter((b) => b.stufe === stufe).length;
+  return { ...ergebnis, ok: zaehle("fehler") === 0, fehlerAnzahl: zaehle("fehler"), warnungAnzahl: zaehle("warnung"), befunde };
+}
 
-  if (!xmlContent || !xmlContent.trim()) {
-    throw new Error("Weder XML-Inhalt noch hybride PDF-Datei zum Prüfen übergeben.");
-  }
+function emptyBmfError(
+  quelleTyp: "XML" | "PDF_HYBRID",
+  code: string,
+  feld: string,
+  zeile: number,
+  meldung: string,
+): BmfCheckResult {
+  return {
+    ok: false,
+    quelleTyp,
+    syntax: null,
+    profilId: null,
+    rechnungsnummer: null,
+    ausstellungsdatum: null,
+    typcode: null,
+    istBauOderAbschlagKontext: false,
+    istSchlussrechnung: false,
+    istKorrekturOderGutschrift: false,
+    waehrung: "EUR",
+    summen: {
+      bt106PositionenNettoCent: null,
+      bt107NachlaesseCent: 0,
+      bt108ZuschlaegeCent: 0,
+      bt109SteuerbasisCent: null,
+      bt110SteuerCent: null,
+      bt112BruttoCent: null,
+      bt113VorausbezahltCent: 0,
+      bt115ZahlbetragCent: null,
+      zahlbetragDeutsch: null,
+      zahlbetragIso: null,
+    },
+    positionenAnzahl: 0,
+    anhaengeAnzahl: 0,
+    fehlerAnzahl: 1,
+    warnungAnzahl: 0,
+    befunde: [{ stufe: "fehler", code, feld, zeile, meldung }],
+  };
+}
 
+/**
+ * Der eine Prüfweg für jede Rechnung, ob als XML oder aus einem PDF: Rechenregeln und BMF-Vorgaben am gelesenen Modell,
+ * danach Aufbau und Pflichtangaben am XML-Baum. `modell` ist null, wenn die Datei keine lesbare Rechnung ist.
+ * Wer die Bytes übergibt statt eines Textes, bekommt auch falsch kodierte Zeichen gemeldet.
+ */
+export async function pruefeRechnungsXml(
+  xml: string | Uint8Array,
+  quelleTyp: "XML" | "PDF_HYBRID" = "XML",
+  pdfAnhaenge: ExtractedPdfAttachment[] = [],
+): Promise<{ ergebnis: BmfCheckResult; modell: NormalizedInvoice | null }> {
+  let root: XmlNode;
+  let modell: NormalizedInvoice;
   try {
-    const root = parseXmlDocument(xmlContent);
-    const model = extractInvoiceModel(root);
-    return validateInvoiceAgainstBmf2026(model, quelleTyp);
+    root = parseXmlDocument(typeof xml === "string" ? xml : xmlText(xml, true));
+    modell = extractInvoiceModel(root);
   } catch (err) {
     const line = err instanceof XmlParseError ? err.line : 1;
     const code = err instanceof XmlParseError ? err.code : "XML_STRUKTUR_FEHLER";
-    return {
-      ok: false,
-      quelleTyp,
-      syntax: null,
-      profilId: null,
-      rechnungsnummer: null,
-      ausstellungsdatum: null,
-      typcode: null,
-      istBauOderAbschlagKontext: false,
-      istSchlussrechnung: false,
-      istKorrekturOderGutschrift: false,
-      waehrung: "EUR",
-      summen: {
-        bt106PositionenNettoCent: null,
-        bt107NachlaesseCent: 0,
-        bt108ZuschlaegeCent: 0,
-        bt109SteuerbasisCent: null,
-        bt110SteuerCent: null,
-        bt112BruttoCent: null,
-        bt113VorausbezahltCent: 0,
-        bt115ZahlbetragCent: null,
-        zahlbetragDeutsch: null,
-        zahlbetragIso: null,
-      },
-      positionenAnzahl: 0,
-      anhaengeAnzahl: 0,
-      fehlerAnzahl: 1,
-      warnungAnzahl: 0,
-      befunde: [{ stufe: "fehler", code, feld: "XML", zeile: line, meldung: (err as Error).message }],
-    };
+    return { ergebnis: emptyBmfError(quelleTyp, code, "XML", line, (err as Error).message), modell: null };
   }
+  return { ergebnis: await mitPflichtangaben(validateInvoiceAgainstBmf2026(modell, quelleTyp, pdfAnhaenge), root), modell };
+}
+
+/** Browser-Einstiegspunkt für XML (Text oder Bytes) oder hybriden PDF/A-3-Puffer. */
+export async function checkBmf2026Erechnung(input: {
+  xml?: string | Uint8Array;
+  pdfBytes?: Uint8Array | ArrayBuffer;
+}): Promise<BmfCheckResult> {
+  let xmlContent = input.xml;
+  let quelleTyp: "XML" | "PDF_HYBRID" = "XML";
+  let pdfAnhaenge: ExtractedPdfAttachment[] = [];
+
+  if (!xmlContent && input.pdfBytes) {
+    quelleTyp = "PDF_HYBRID";
+    const pdfInfo = await inspectPdfContainer(input.pdfBytes);
+    if (!pdfInfo.istPdf) {
+      return emptyBmfError(
+        quelleTyp,
+        "PDF_KEIN_GUELTIGES_DOKUMENT",
+        "PDF",
+        1,
+        "Die übergebene PDF-Datei besitzt keinen gültigen %PDF-Header.",
+      );
+    }
+    pdfAnhaenge = pdfInfo.anhaenge;
+    const rechnungsAnhang = findeRechnungsXml(pdfInfo.anhaenge);
+    if (!rechnungsAnhang) {
+      return emptyBmfError(
+        quelleTyp,
+        "PDFA3_EMBEDDED_XML_FEHLT",
+        "PDF/EmbeddedFiles",
+        1,
+        "Im PDF steckt keine Rechnungsdatei (factur-x.xml, xrechnung.xml oder zugferd-invoice.xml). Ein gewöhnliches PDF gilt umsatzsteuerlich nicht als E-Rechnung.",
+      );
+    }
+    xmlContent = rechnungsAnhang.roh;
+  }
+
+  if (!xmlContent || !(typeof xmlContent === "string" ? xmlContent.trim() : xmlContent.length)) {
+    throw new Error("Weder XML-Inhalt noch hybride PDF-Datei zum Prüfen übergeben.");
+  }
+
+  return (await pruefeRechnungsXml(xmlContent, quelleTyp, pdfAnhaenge)).ergebnis;
 }

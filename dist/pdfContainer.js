@@ -1,202 +1,434 @@
 /**
- * Deterministischer PDF/A-3-Container-Inspektor für hybride ZUGFeRD- und Factur-X-Dokumente.
- * Extrahiert XMP-Metadaten-Streams, eingebettete XML-Dateien (/Filespec -> /EF), /GTS_PDFA1 und /AF.
- * Unterstützt unkomprimierte sowie /FlateDecode-komprimierte PDF-Streams über node:zlib.
+ * PDF-Leser für hybride Rechnungen (ZUGFeRD, Factur-X), ohne Zusatzbibliothek im Browser und in Node.
+ * Findet XMP-Metadaten und eingebettete Dateien, auch wenn Dateinamen in UTF-16 stehen, Angaben über Verweise
+ * laufen oder Objekte komprimiert im PDF liegen (Object Streams ab PDF 1.5).
  */
-import zlib from "node:zlib";
+import { XmlParseError } from "./xml.js";
 const MAX_INFLATED_BYTES = 20 * 1024 * 1024;
-function decodePdfLiteralString(raw) {
-    let out = "";
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (ch === "\\" && i + 1 < raw.length) {
-            const next = raw[++i];
-            if (next === "n")
-                out += "\n";
-            else if (next === "r")
-                out += "\r";
-            else if (next === "t")
-                out += "\t";
-            else if (next === "(" || next === ")" || next === "\\")
-                out += next;
-            else
-                out += next;
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+export function toUint8Array(input) {
+    return input instanceof Uint8Array ? input : new Uint8Array(input);
+}
+/** Byte-exakte Latin-1-Dekodierung (0x00..0xFF 1:1 zu U+0000..U+00FF, anders als WHATWG TextDecoder('latin1')). */
+function bytesToLatin1(bytes) {
+    const parts = [];
+    const CHUNK = 0x4000;
+    for (let i = 0; i < bytes.length; i += CHUNK)
+        parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
+    return parts.join("");
+}
+/** Text eines PDF-Strings: UTF-16 oder UTF-8 mit Kennung, sonst UTF-8 ohne Kennung oder Latin-1. */
+function pdfText(b) {
+    if (b[0] === 0xfe && b[1] === 0xff)
+        return new TextDecoder("utf-16be").decode(b.subarray(2));
+    if (b[0] === 0xff && b[1] === 0xfe)
+        return new TextDecoder("utf-16le").decode(b.subarray(2));
+    if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf)
+        return utf8Decoder.decode(b.subarray(3));
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(b);
+    }
+    catch {
+        return bytesToLatin1(b);
+    }
+}
+const ESCAPES = { n: 10, r: 13, t: 9, b: 8, f: 12 };
+const NAME = /\/([^\s()<>[\]{}/%\0]*)/y, HEX = /<([0-9A-Fa-f\s]*)>?/y, VERWEIS = /(\d+)\s+\d+\s+R\b/y, ZAHL = /[+-]?(?:\d+\.?\d*|\.\d+)/y, WORT = /[A-Za-z]+/y, OKTAL = /[0-7]{1,3}/y;
+/** Liest den PDF-Wert ab einer Stelle. Unlesbare Zeichen werden übersprungen, am Objektende ist immer Schluss: Eine kaputte Stelle macht nicht die ganze Datei unlesbar. */
+function lesePdfWert(s, ab = 0) {
+    let i = ab;
+    const amEnde = () => i >= s.length || s.startsWith("endobj", i);
+    const treffer = (re) => {
+        re.lastIndex = i;
+        const m = re.exec(s);
+        if (m)
+            i += m[0].length;
+        return m;
+    };
+    const trenner = () => {
+        for (;;) {
+            while (i < s.length && " \t\r\n\f\0".includes(s[i]))
+                i++;
+            if (s[i] !== "%")
+                return;
+            while (i < s.length && s[i] !== "\n" && s[i] !== "\r")
+                i++;
         }
-        else {
-            out += ch;
+    };
+    const name = (roh) => roh.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(Number.parseInt(h, 16)));
+    const text = () => {
+        const bytes = [];
+        let offen = 1;
+        const schluss = Math.min(s.length, i + 1_000_000);
+        for (i++; i < schluss; i++) {
+            const z = s[i];
+            if (z === "\\") {
+                i++;
+                const oktal = treffer(OKTAL);
+                if (oktal) {
+                    bytes.push(Number.parseInt(oktal[0], 8) & 255);
+                    i--;
+                    continue;
+                }
+                if (s[i] === "\r" && s[i + 1] === "\n")
+                    i++;
+                if (s[i] === "\r" || s[i] === "\n" || s[i] === undefined)
+                    continue; // Zeilenfortsetzung
+                bytes.push(ESCAPES[s[i]] ?? s.charCodeAt(i));
+                continue;
+            }
+            if (z === "(")
+                offen++;
+            if (z === ")" && --offen === 0) {
+                i++;
+                break;
+            }
+            bytes.push(s.charCodeAt(i));
         }
+        return pdfText(Uint8Array.from(bytes));
+    };
+    const lies = (tiefe) => {
+        trenner();
+        if (tiefe > 100) {
+            const schluss = s.indexOf("endobj", i);
+            i = schluss < 0 ? s.length : schluss;
+            return null;
+        }
+        if (s.startsWith("<<", i)) {
+            i += 2;
+            const felder = new Map();
+            for (;;) {
+                trenner();
+                if (amEnde())
+                    break;
+                if (s.startsWith(">>", i)) {
+                    i += 2;
+                    break;
+                }
+                const feld = treffer(NAME);
+                if (feld)
+                    felder.set(name(feld[1]), lies(tiefe + 1));
+                else
+                    i++;
+            }
+            return { art: "dict", felder };
+        }
+        if (s[i] === "[") {
+            i++;
+            const liste = [];
+            for (;;) {
+                trenner();
+                if (amEnde())
+                    break;
+                if (s[i] === "]") {
+                    i++;
+                    break;
+                }
+                const vorher = i;
+                liste.push(lies(tiefe + 1));
+                if (i === vorher)
+                    i++;
+            }
+            return liste;
+        }
+        if (s[i] === "(")
+            return text();
+        const hex = treffer(HEX);
+        if (hex) {
+            const ziffern = hex[1].replace(/\s+/g, "");
+            return pdfText(Uint8Array.from(ziffern.match(/..?/g) ?? [], (p) => Number.parseInt(p.padEnd(2, "0"), 16)));
+        }
+        const n = treffer(NAME);
+        if (n)
+            return { art: "name", name: name(n[1]) };
+        const v = treffer(VERWEIS);
+        if (v)
+            return { art: "verweis", nummer: Number(v[1]) };
+        const z = treffer(ZAHL);
+        if (z)
+            return Number(z[0]);
+        const w = treffer(WORT);
+        return w ? (w[0] === "true" ? true : w[0] === "false" ? false : null) : null;
+    };
+    return { wert: lies(0), ende: i };
+}
+const istArt = (w, art) => typeof w === "object" && w !== null && !Array.isArray(w) && w.art === art;
+const feld = (w, name) => (istArt(w, "dict") ? w.felder.get(name) : undefined);
+const namen = (w) => (Array.isArray(w) ? w : [w]).flatMap((x) => (istArt(x, "name") ? [x.name] : []));
+async function decompressWithWebStream(bytes, format) {
+    if (typeof DecompressionStream === "undefined") {
+        throw new Error("DecompressionStream wird in dieser Laufzeitumgebung nicht unterstützt.");
+    }
+    const ds = new DecompressionStream(format);
+    const writer = ds.writable.getWriter();
+    const reader = ds.readable.getReader();
+    const writePromise = (async () => {
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        await writer.write(copy);
+        await writer.close();
+    })().catch(() => {
+        // Fehler wird über den Reader bzw. das Entpacken selbst gemeldet
+    });
+    const chunks = [];
+    let total = 0;
+    try {
+        while (true) {
+            const { value, done } = await reader.read();
+            if (done)
+                break;
+            if (value) {
+                total += value.byteLength;
+                if (total > MAX_INFLATED_BYTES) {
+                    await reader.cancel().catch(() => { });
+                    throw new Error("Entpackter PDF-Stream überschreitet das Limit von 20 MB.");
+                }
+                chunks.push(value);
+            }
+        }
+    }
+    finally {
+        await writePromise;
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
     }
     return out;
 }
-function decodePdfHexString(hexRaw) {
-    const clean = hexRaw.replace(/\s+/g, "");
-    const padded = clean.length % 2 === 1 ? clean + "0" : clean;
-    const buf = Buffer.from(padded, "hex");
-    if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
-        // UTF-16BE mit BOM
-        let str = "";
-        for (let i = 2; i + 1 < buf.length; i += 2) {
-            str += String.fromCharCode((buf[i] << 8) | buf[i + 1]);
+async function decodeStream(objekt, warnungen) {
+    let bytes = objekt.stream;
+    for (const filter of namen(feld(objekt.wert, "Filter"))) {
+        if (!bytes)
+            break;
+        if (filter !== "FlateDecode" && filter !== "Fl") {
+            warnungen.push(`PDF-Objekt ${objekt.nummer} ist mit ${filter} gepackt. Dieses Verfahren liest der Prüfer nicht.`);
+            return null;
         }
-        return str;
-    }
-    return buf.toString("utf8");
-}
-function extractPdfStringField(dict, key) {
-    const litRe = new RegExp(`\\/${key}\\s*\\(([^)]*)\\)`);
-    const litMatch = litRe.exec(dict);
-    if (litMatch)
-        return decodePdfLiteralString(litMatch[1]);
-    const hexRe = new RegExp(`\\/${key}\\s*<([0-9A-Fa-f\\s]+)>`);
-    const hexMatch = hexRe.exec(dict);
-    if (hexMatch)
-        return decodePdfHexString(hexMatch[1]);
-    return null;
-}
-function decodeStream(dictText, streamBytes, warnungen, objNum) {
-    if (/\/FlateDecode\b/.test(dictText)) {
         try {
-            return zlib.inflateSync(streamBytes, { maxOutputLength: MAX_INFLATED_BYTES });
+            bytes = await decompressWithWebStream(bytes, "deflate");
         }
         catch {
             try {
-                return zlib.inflateRawSync(streamBytes, { maxOutputLength: MAX_INFLATED_BYTES });
+                bytes = await decompressWithWebStream(bytes, "deflate-raw");
             }
             catch (err) {
-                warnungen.push(`Stream in PDF-Objekt ${objNum} konnte trotz /FlateDecode nicht entpackt werden: ${err.message}`);
+                // Manche Programme markieren unkomprimiertes XML fälschlich mit /FlateDecode
+                if (utf8Decoder.decode(bytes.subarray(0, 256)).trimStart().startsWith("<"))
+                    return bytes;
+                warnungen.push(`Stream in PDF-Objekt ${objekt.nummer} konnte trotz /FlateDecode nicht entpackt werden: ${err.message}`);
                 return null;
             }
         }
     }
-    return streamBytes;
+    return bytes;
 }
-/** Inspiziert einen PDF-Puffer auf PDF/A-3-Merkmale, XMP-Metadaten und eingebettete XML-Rechnungen. */
-export function inspectPdfContainer(pdfBytes) {
+/**
+ * Alle Objekte der Datei, auch die komprimierten. Bei mehreren Fassungen gilt die jüngste, also die weiter hinten im PDF.
+ * Streams werden als Ganzes übersprungen: Eine PDF als Anlage trägt eigene Objekte mit denselben Nummern.
+ */
+async function leseObjekte(pdfBytes, latin1, warnungen) {
+    const objekte = new Map();
+    const wurzeln = [];
+    let verschluesselt = false;
+    const schluss = (w, stelle) => {
+        const wurzel = feld(w, "Root");
+        if (istArt(wurzel, "verweis"))
+            wurzeln.push({ stelle, nummer: wurzel.nummer });
+        if (feld(w, "Encrypt") !== undefined)
+            verschluesselt = true;
+    };
+    // Steht die Länge eines Streams als eigenes Objekt dahinter, gibt es die Nummer womöglich mehrfach; es gilt die, hinter der endstream steht.
+    const laengen = new Map();
+    for (const m of latin1.matchAll(/\b(\d{1,10})\s{1,20}\d{1,5}\s{1,20}obj\s{1,20}(\d{1,10})\s{1,20}endobj/g))
+        laengen.set(Number(m[1]), [...(laengen.get(Number(m[1])) ?? []), Number(m[2])]);
+    const streamEnde = (ab, laenge) => {
+        for (const n of typeof laenge === "number" ? [laenge] : istArt(laenge, "verweis") ? laengen.get(laenge.nummer) ?? [] : []) {
+            if (/^\s{0,4}endstream/.test(latin1.slice(ab + n, ab + n + 16)))
+                return ab + n;
+        }
+        let ende = latin1.indexOf("endstream", ab);
+        if (ende < 0)
+            return latin1.length;
+        if (pdfBytes[ende - 1] === 0x0a)
+            ende--;
+        if (pdfBytes[ende - 1] === 0x0d)
+            ende--;
+        return Math.max(ab, ende);
+    };
+    const OBJ = /\b(\d{1,10})\s{1,20}\d{1,5}\s{1,20}obj\b/g, STREAM = /\s*stream(?:\r\n|\n|\r)/y;
+    let frei = 0;
+    const trailer = (bis) => {
+        for (let t = latin1.indexOf("trailer", frei); t >= 0 && t < bis; t = latin1.indexOf("trailer", t + 7))
+            schluss(lesePdfWert(latin1, t + 7).wert, t);
+    };
+    for (let m = OBJ.exec(latin1); m; m = OBJ.exec(latin1)) {
+        trailer(m.index);
+        const { wert, ende } = lesePdfWert(latin1, OBJ.lastIndex);
+        STREAM.lastIndex = ende;
+        const ab = istArt(wert, "dict") && STREAM.test(latin1) ? STREAM.lastIndex : -1;
+        frei = ab < 0 ? ende : streamEnde(ab, feld(wert, "Length"));
+        objekte.set(Number(m[1]), { nummer: Number(m[1]), stelle: m.index, wert, stream: ab < 0 ? null : pdfBytes.subarray(ab, frei) });
+        if (namen(feld(wert, "Type"))[0] === "XRef")
+            schluss(wert, m.index);
+        OBJ.lastIndex = Math.max(frei, OBJ.lastIndex);
+    }
+    trailer(latin1.length);
+    for (const sammel of [...objekte.values()]) {
+        if (!sammel.stream || namen(feld(sammel.wert, "Type"))[0] !== "ObjStm")
+            continue;
+        const entpackt = await decodeStream(sammel, warnungen);
+        const erstes = feld(sammel.wert, "First"), anzahl = feld(sammel.wert, "N");
+        if (!entpackt || typeof erstes !== "number" || typeof anzahl !== "number")
+            continue;
+        const text = bytesToLatin1(entpackt);
+        const kopf = text.slice(0, erstes).trim().split(/\s+/).map(Number);
+        for (let k = 0; k + 1 < kopf.length && k < 2 * anzahl; k += 2) {
+            const nummer = kopf[k];
+            if ((objekte.get(nummer)?.stelle ?? -1) > sammel.stelle)
+                continue;
+            objekte.set(nummer, { nummer, stelle: sammel.stelle, wert: lesePdfWert(text, erstes + kopf[k + 1]).wert, stream: null });
+        }
+    }
+    const istKatalog = (w) => namen(feld(w, "Type"))[0] === "Catalog";
+    const eingetragen = wurzeln.sort((a, b) => b.stelle - a.stelle).map((w) => objekte.get(w.nummer)?.wert).find(istKatalog);
+    return { objekte, katalog: eingetragen ?? [...objekte.values()].map((o) => o.wert).filter(istKatalog).pop() ?? null, verschluesselt };
+}
+/**
+ * Text einer XML-Datei in der Kodierung, die Kennung, erstes Zeichen oder XML-Kopf nennen.
+ * @param streng Bricht ab, wenn Bytes nicht zur Kodierung passen, so wie jedes Prüfprogramm. Sonst steht dort ein Ersatzzeichen.
+ */
+export function xmlText(bytes, streng = false) {
+    const [a, b] = bytes;
+    const breit = (a === 0xff && b === 0xfe) || (a === 0x3c && b === 0) ? "utf-16le" : (a === 0xfe && b === 0xff) || (a === 0 && b === 0x3c) ? "utf-16be" : null;
+    const kopf = /^[^<]{0,3}<\?xml[^>]{0,200}?encoding\s*=\s*["']([\w.:-]{1,40})["']/.exec(bytesToLatin1(bytes.subarray(0, 300)))?.[1];
+    const kodierung = breit ?? (a === 0xef ? "utf-8" : kopf ?? "utf-8");
+    let decoder = utf8Decoder;
+    try {
+        decoder = new TextDecoder(kodierung, { fatal: streng });
+    }
+    catch {
+        if (streng)
+            throw new XmlParseError("XML_ZEICHENSATZ", `Der XML-Kopf nennt die Zeichenkodierung „${kodierung}“, die kein Prüfprogramm kennt. Üblich ist UTF-8.`, 1);
+    }
+    try {
+        return decoder.decode(bytes).replace(/^\uFEFF/, "");
+    }
+    catch {
+        throw new XmlParseError("XML_ZEICHENSATZ", `Die Datei enthält Zeichen, die nicht zu ihrer Kodierung ${kodierung.toUpperCase()} passen, oft einen Umlaut aus einem alten Exportprogramm. Prüfprogramme können sie nicht lesen.`, 1);
+    }
+}
+export const RECHNUNGSNAMEN = ["factur-x.xml", "zugferd-invoice.xml", "xrechnung.xml", "ZUGFeRD-invoice.xml"];
+const RECHNUNG = /<(?:[\w.-]+:)?(?:CrossIndustryInvoice|CrossIndustryDocument|Invoice|CreditNote)[\s>]/;
+/** Das Rechnungs-XML unter den Anlagen: zuerst nach dem Inhalt, dann nach dem Namen. */
+export function findeRechnungsXml(anhaenge) {
+    const rechnungen = anhaenge.filter((a) => RECHNUNG.test(a.inhaltUtf8.slice(0, 60_000)));
+    const amNamen = (liste) => liste.find((a) => RECHNUNGSNAMEN.includes(a.dateiname));
+    return amNamen(rechnungen) ?? rechnungen[0] ?? amNamen(anhaenge) ?? anhaenge.find((a) => /\.xml$/i.test(a.dateiname));
+}
+/** Inspiziert einen PDF-Puffer asynchron auf PDF/A-3-Merkmale, XMP-Metadaten und eingebettete XML-Rechnungen. */
+export async function inspectPdfContainer(input) {
+    const pdfBytes = toUint8Array(input);
     const warnungen = [];
-    const headAscii = pdfBytes.subarray(0, Math.min(pdfBytes.length, 64)).toString("latin1");
-    const verMatch = /%PDF-(\d+\.\d+)/.exec(headAscii);
+    // Manche Programme setzen Bytes vor die Kennung; Anzeigeprogramme akzeptieren sie in den ersten 1.024 Bytes.
+    const verMatch = /%PDF-(\d+\.\d+)/.exec(bytesToLatin1(pdfBytes.subarray(0, 1024)));
     if (!verMatch) {
-        return {
-            istPdf: false,
-            pdfVersion: null,
-            hatGtsPdfa1: false,
-            hatAfArray: false,
-            xmpXml: null,
-            anhaenge: [],
-            warnungen: ["Kein gültiger %PDF-Header am Dateianfang gefunden."],
-        };
+        return { istPdf: false, pdfVersion: null, hatGtsPdfa1: false, hatAfArray: false, xmpXml: null, anhaenge: [], warnungen: ["Kein gültiger %PDF-Header am Dateianfang gefunden."] };
     }
-    const latin1 = pdfBytes.toString("latin1");
-    const hatGtsPdfa1 = /\/GTS_PDFA1\b/.test(latin1);
-    const hatAfArray = /\/AF\s*(?:\[|\d+\s+\d+\s+R)/.test(latin1);
-    const objects = new Map();
-    const objRegex = /(\d+)\s+(\d+)\s+obj\b/g;
-    let match;
-    while ((match = objRegex.exec(latin1)) !== null) {
-        const objNum = Number(match[1]);
-        const genNum = Number(match[2]);
-        const bodyStart = match.index + match[0].length;
-        const endObjIdx = latin1.indexOf("endobj", bodyStart);
-        if (endObjIdx < 0)
-            continue;
-        const objBody = latin1.slice(bodyStart, endObjIdx);
-        const streamMarker = /stream(?:\r\n|\n|\r)/.exec(objBody);
-        if (streamMarker) {
-            const dictText = objBody.slice(0, streamMarker.index);
-            const streamByteStart = bodyStart + streamMarker.index + streamMarker[0].length;
-            const endStreamRel = objBody.indexOf("endstream", streamMarker.index + streamMarker[0].length);
-            if (endStreamRel > 0) {
-                let streamByteEnd = bodyStart + endStreamRel;
-                if (pdfBytes[streamByteEnd - 1] === 0x0a)
-                    streamByteEnd--;
-                if (pdfBytes[streamByteEnd - 1] === 0x0d)
-                    streamByteEnd--;
-                const streamBytes = pdfBytes.subarray(streamByteStart, Math.max(streamByteStart, streamByteEnd));
-                objects.set(objNum, { objNum, genNum, dictText, streamBytes });
-            }
-        }
-        else {
-            objects.set(objNum, { objNum, genNum, dictText: objBody, streamBytes: null });
-        }
-    }
-    // 1. XMP-Metadaten finden (bevorzugt über /Type /Metadata oder /Subtype /XML, sonst direkter xmpmeta-Scan)
+    const latin1 = bytesToLatin1(pdfBytes);
+    const { objekte, katalog, verschluesselt } = await leseObjekte(pdfBytes, latin1, warnungen);
+    if (verschluesselt)
+        warnungen.push("Das PDF ist geschützt, eingebettete Dateien lassen sich deshalb nicht lesen. Speichern Sie es ohne Schutz; PDF/A-3 lässt keine Verschlüsselung zu.");
+    /** Löst Verweise auf; ein Verweis im Kreis ergibt null. */
+    const aufloesen = (w) => {
+        for (let k = 0; k < 20 && istArt(w, "verweis"); k++)
+            w = objekte.get(w.nummer)?.wert;
+        return w === undefined || istArt(w, "verweis") ? null : w;
+    };
+    // 1. XMP-Metadaten: zuerst die des Dokuments, sonst der erste XMP-Stream
+    const metadaten = feld(katalog, "Metadata");
+    const dokumentXmp = istArt(metadaten, "verweis") ? objekte.get(metadaten.nummer) : undefined;
     let xmpXml = null;
-    for (const obj of objects.values()) {
-        if (obj.streamBytes && (/\/Type\s*\/Metadata\b/.test(obj.dictText) || /\/Subtype\s*\/XML\b/.test(obj.dictText))) {
-            const decoded = decodeStream(obj.dictText, obj.streamBytes, warnungen, obj.objNum);
-            if (decoded) {
-                const text = decoded.toString("utf8");
-                if (text.includes("xmpmeta") || text.includes("rdf:RDF")) {
-                    xmpXml = text;
-                    break;
-                }
-            }
+    for (const o of [...(dokumentXmp ? [dokumentXmp] : []), ...objekte.values()]) {
+        if (!o.stream || (o !== dokumentXmp && namen(feld(o.wert, "Type"))[0] !== "Metadata"))
+            continue;
+        const text = xmlText((await decodeStream(o, warnungen)) ?? new Uint8Array());
+        if (text.includes("xmpmeta") || text.includes("rdf:RDF")) {
+            xmpXml = text;
+            break;
         }
     }
-    if (!xmpXml) {
-        // Fallback: unkomprimiertes XMP-Paket im Gesamtpuffer suchen
-        const utf8All = pdfBytes.toString("utf8");
-        const xmpStart = utf8All.indexOf("<x:xmpmeta");
-        if (xmpStart >= 0) {
-            const xmpEnd = utf8All.indexOf("</x:xmpmeta>", xmpStart);
-            if (xmpEnd > xmpStart) {
-                xmpXml = utf8All.slice(xmpStart, xmpEnd + "</x:xmpmeta>".length);
+    // 2. Eingebettete Dateien: zuerst die im Dokument eingetragenen, sonst jede Dateiangabe im PDF
+    const angaben = [];
+    const sammle = (w, tiefe = 0) => {
+        const wert = aufloesen(w);
+        if (tiefe > 40)
+            return;
+        if (Array.isArray(wert))
+            wert.forEach((x) => sammle(x, tiefe + 1));
+        else if (istArt(wert, "dict")) {
+            if (wert.felder.has("EF")) {
+                if (!angaben.includes(wert))
+                    angaben.push(wert);
             }
+            else
+                for (const zweig of ["Names", "Kids", "EmbeddedFiles"])
+                    if (wert.felder.has(zweig))
+                        sammle(wert.felder.get(zweig), tiefe + 1);
         }
-        else {
-            const rdfStart = utf8All.indexOf("<rdf:RDF");
-            if (rdfStart >= 0) {
-                const rdfEnd = utf8All.indexOf("</rdf:RDF>", rdfStart);
-                if (rdfEnd > rdfStart) {
-                    xmpXml = utf8All.slice(rdfStart, rdfEnd + "</rdf:RDF>".length);
-                }
+    };
+    sammle(feld(katalog, "AF"));
+    sammle(feld(aufloesen(feld(katalog, "Names")), "EmbeddedFiles"));
+    if (angaben.length === 0) {
+        const alle = (w, tiefe) => {
+            if (tiefe > 40)
+                return;
+            if (Array.isArray(w))
+                w.forEach((x) => alle(x, tiefe + 1));
+            else if (istArt(w, "dict")) {
+                if (w.felder.has("EF"))
+                    angaben.push(w);
+                w.felder.forEach((x) => alle(x, tiefe + 1));
             }
-        }
+        };
+        for (const o of objekte.values())
+            alle(o.wert, 0);
     }
-    // 2. Eingebettete Dateien (/Filespec -> /EF << /F X 0 R >>) extrahieren
     const anhaenge = [];
-    for (const obj of objects.values()) {
-        const hasFilespec = /\/Type\s*\/Filespec\b/.test(obj.dictText) || /\/EF\s*<</.test(obj.dictText);
-        if (!hasFilespec)
+    const gesehen = new Set();
+    for (const angabe of angaben) {
+        const dateien = aufloesen(angabe.felder.get("EF"));
+        const ziel = ["UF", "F", "Unix", "Mac", "DOS"].map((k) => feld(dateien, k)).find((w) => istArt(w, "verweis"));
+        if (!istArt(ziel, "verweis") || gesehen.has(ziel.nummer))
             continue;
-        const ufName = extractPdfStringField(obj.dictText, "UF");
-        const fName = extractPdfStringField(obj.dictText, "F");
-        const dateiname = ufName ?? fName;
-        if (!dateiname)
-            continue;
-        const afMatch = /\/AFRelationship\s*\/([A-Za-z0-9_.-]+)/.exec(obj.dictText);
-        const afRelationship = afMatch ? afMatch[1] : null;
-        const efMatch = /\/EF\s*<<([\s\S]*?)>>/.exec(obj.dictText);
-        if (!efMatch)
-            continue;
-        const efBody = efMatch[1];
-        const refMatch = /\/(?:UF|F)\s+(\d+)\s+\d+\s+R/.exec(efBody);
-        if (!refMatch)
-            continue;
-        const streamObjNum = Number(refMatch[1]);
-        const streamObj = objects.get(streamObjNum);
-        if (!streamObj || !streamObj.streamBytes) {
-            warnungen.push(`Eingebettete Datei "${dateiname}" verweist auf fehlendes Stream-Objekt ${streamObjNum}.`);
+        gesehen.add(ziel.nummer);
+        const dateiname = [angabe.felder.get("UF"), angabe.felder.get("F")].map(aufloesen).find((n) => typeof n === "string" && n.trim() !== "") ?? `Anlage ${ziel.nummer}`;
+        const datei = objekte.get(ziel.nummer);
+        if (!datei?.stream) {
+            warnungen.push(`Eingebettete Datei "${dateiname}" verweist auf fehlendes Stream-Objekt ${ziel.nummer}.`);
             continue;
         }
-        const mimeMatch = /\/Subtype\s*\/([A-Za-z0-9#2F_.-]+)/i.exec(streamObj.dictText);
-        const rawMime = mimeMatch ? mimeMatch[1].replace(/#2F/gi, "/") : null;
-        const decoded = decodeStream(streamObj.dictText, streamObj.streamBytes, warnungen, streamObj.objNum);
-        if (!decoded)
+        const inhalt = await decodeStream(datei, warnungen);
+        if (!inhalt)
             continue;
+        const art = aufloesen(angabe.felder.get("AFRelationship")), typ = feld(datei.wert, "Subtype");
         anhaenge.push({
             dateiname,
-            afRelationship,
-            mimeType: rawMime,
-            inhaltUtf8: decoded.toString("utf8"),
-            bytes: decoded.length,
+            afRelationship: istArt(art, "name") ? art.name : null,
+            mimeType: istArt(typ, "name") ? typ.name : null,
+            inhaltUtf8: xmlText(inhalt),
+            roh: inhalt,
+            bytes: inhalt.byteLength,
         });
     }
+    const ausgabe = aufloesen(feld(katalog, "OutputIntents")), intents = Array.isArray(ausgabe) ? ausgabe : [];
     return {
         istPdf: true,
         pdfVersion: verMatch[1],
-        hatGtsPdfa1,
-        hatAfArray,
+        hatGtsPdfa1: intents.some((w) => namen(feld(aufloesen(w), "S"))[0] === "GTS_PDFA1"),
+        hatAfArray: Array.isArray(aufloesen(feld(katalog, "AF"))),
         xmpXml,
         anhaenge,
         warnungen,

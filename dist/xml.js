@@ -1,5 +1,5 @@
 /**
- * Deterministischer, XXE-sicherer XML-Baum-Parser ohne externe Abhängigkeiten.
+ * Deterministischer, XXE-sicherer XML-Baum-Parser für Browser und Node ohne externe Abhängigkeiten.
  * Bewahrt Zeilennummern, Namensräume (xmlns) und Reihenfolge für UBL 2.1, UN/CEFACT CII, Adobe XMP und GAEB DA XML.
  */
 export class XmlParseError extends Error {
@@ -12,43 +12,17 @@ export class XmlParseError extends Error {
         this.line = line;
     }
 }
-const MAX_XML_BYTES = 20 * 1024 * 1024;
+export const MAX_XML_BYTES = 20 * 1024 * 1024;
 const MAX_DEPTH = 64;
-const PREDEFINED_ENTITIES = {
-    amp: "&",
-    lt: "<",
-    gt: ">",
-    quot: "\"",
-    apos: "'",
-};
-export function decodeXmlEntities(input, line = 1) {
-    if (!input.includes("&"))
-        return input;
-    return input.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z_][\w.-]*);/g, (full, entity) => {
-        if (entity.startsWith("#x") || entity.startsWith("#X")) {
-            const code = Number.parseInt(entity.slice(2), 16);
-            if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff)
-                return full;
-            return String.fromCodePoint(code);
-        }
-        if (entity.startsWith("#")) {
-            const code = Number.parseInt(entity.slice(1), 10);
-            if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff)
-                return full;
-            return String.fromCodePoint(code);
-        }
-        const std = PREDEFINED_ENTITIES[entity];
-        if (std !== undefined)
-            return std;
-        throw new XmlParseError("XML_UNBEKANNTE_ENTITAET", `Nicht vordefinierte XML-Entität "&${entity};" in Zeile ${line} ist aus Sicherheitsgruenden nicht erlaubt.`, line);
-    });
-}
-function splitQName(qname) {
-    const idx = qname.indexOf(":");
-    if (idx < 0)
-        return { prefix: "", localName: qname };
-    return { prefix: qname.slice(0, idx), localName: qname.slice(idx + 1) };
-}
+const PREDEFINED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
+// Namen nach XML 1.0. Der Doppelpunkt trennt nur das Präfix ab, deshalb höchstens einer.
+const NAMENSANFANG = "A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}";
+const TEILNAME = `[${NAMENSANFANG}][${NAMENSANFANG}\\-.0-9\\u00B7\\u0300-\\u036F\\u203F\\u2040]*`;
+const NAME = `(?:${TEILNAME}:)?${TEILNAME}`;
+const TAGNAME = new RegExp(`${NAME}(?=\\s|$)`, "uy");
+const ATTRIBUT = new RegExp(`\\s+(${NAME})\\s*=\\s*(?:"([^"<]*)"|'([^'<]*)')`, "uy");
+const VERBOTENES_ZEICHEN = new RegExp("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]");
+const utf8Encoder = new TextEncoder();
 function countNewlines(str, start, end) {
     let n = 0;
     for (let i = start; i < end; i++) {
@@ -57,58 +31,95 @@ function countNewlines(str, start, end) {
     }
     return n;
 }
-/** Parst ein XML-Dokument in den Wurzelknoten; lehnt <!ENTITY (XXE / Billion Laughs) strikt ab. */
+function nichtWohlgeformt(was, line) {
+    throw new XmlParseError("XML_NICHT_WOHLGEFORMT", `${was} (Zeile ${line}). Damit ist die Datei kein gültiges XML, Prüfprogramme brechen an dieser Stelle ab.`, line);
+}
+/** Löst Zeichenverweise auf. Ein „&“, das keiner ist, macht die Datei ungültig; stehen lassen hieße, sie für lesbar zu erklären. */
+export function decodeXmlEntities(input, line = 1) {
+    if (!input.includes("&"))
+        return input;
+    return input.replace(/&(?:#x([0-9a-fA-F]+);|#(\d+);|([^\s&;<]+);)?/g, (full, hex, dez, entity, stelle) => {
+        const zeile = line + countNewlines(input, 0, stelle);
+        if (full === "&") {
+            throw new XmlParseError("XML_UND_ZEICHEN", `In Zeile ${zeile} steht ein einzelnes „&“. In XML muss es &amp; heißen, sonst kann kein Prüfprogramm die Datei lesen.`, zeile);
+        }
+        if (entity !== undefined) {
+            const std = Object.hasOwn(PREDEFINED_ENTITIES, entity) ? PREDEFINED_ENTITIES[entity] : undefined;
+            if (std !== undefined)
+                return std;
+            throw new XmlParseError("XML_UNBEKANNTE_ENTITAET", `Nicht vordefinierte XML-Entität "&${entity};" in Zeile ${zeile} ist aus Sicherheitsgründen nicht erlaubt.`, zeile);
+        }
+        const nummer = hex ? Number.parseInt(hex, 16) : Number(dez);
+        const zeichen = nummer <= 0x10ffff && !(nummer >= 0xd800 && nummer <= 0xdfff) ? String.fromCodePoint(nummer) : "\u0000";
+        if (VERBOTENES_ZEICHEN.test(zeichen))
+            nichtWohlgeformt(`Der Zeichenverweis ${full} steht für kein erlaubtes Zeichen`, zeile);
+        return zeichen;
+    });
+}
+function splitQName(qname) {
+    const idx = qname.indexOf(":");
+    if (idx < 0)
+        return { prefix: "", localName: qname };
+    return { prefix: qname.slice(0, idx), localName: qname.slice(idx + 1) };
+}
+const WURZELRAUM = new Map([["xml", "http://www.w3.org/XML/1998/namespace"], ["xmlns", "http://www.w3.org/2000/xmlns/"]]);
+/**
+ * Parst ein XML-Dokument in den Wurzelknoten und hält sich dabei an XML 1.0 mit Namensräumen: Was ein Prüfprogramm nicht
+ * lesen kann, wird auch hier abgelehnt. DOCTYPE und eigene Entitäten bleiben gesperrt (XXE, Billion Laughs).
+ */
 export function parseXmlDocument(rawInput) {
-    if (Buffer.byteLength(rawInput, "utf8") > MAX_XML_BYTES) {
+    if (utf8Encoder.encode(rawInput).byteLength > MAX_XML_BYTES) {
         throw new XmlParseError("XML_ZU_GROSS", "XML-Dokument überschreitet die Grenze von 20 MB.", 1);
     }
-    const xml = rawInput.startsWith("\uFEFF") ? rawInput.slice(1) : rawInput;
+    const xml = (rawInput.startsWith("\uFEFF") ? rawInput.slice(1) : rawInput).replace(/\r\n?/g, "\n");
     const len = xml.length;
+    const verboten = VERBOTENES_ZEICHEN.exec(xml);
+    if (verboten) {
+        nichtWohlgeformt(`Die Datei enthält ein unsichtbares Steuerzeichen, U+${verboten[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`, 1 + countNewlines(xml, 0, verboten.index));
+    }
     let pos = 0;
     let line = 1;
     const stack = [];
     let root = null;
-    const baseNs = {
-        xml: "http://www.w3.org/XML/1998/namespace",
-        xmlns: "http://www.w3.org/2000/xmlns/",
-    };
     while (pos < len) {
-        const lt = xml.indexOf("<", pos);
-        if (lt < 0) {
-            const trailing = xml.slice(pos);
-            if (stack.length > 0 && trailing.length > 0) {
-                stack[stack.length - 1].textParts.push(decodeXmlEntities(trailing, line));
+        // Text bis zum nächsten Tag
+        const lt = xml.indexOf("<", pos), textEnde = lt < 0 ? len : lt;
+        if (textEnde > pos) {
+            const chunk = xml.slice(pos, textEnde), offen = stack.at(-1);
+            if (offen) {
+                if (chunk.includes("]]>"))
+                    nichtWohlgeformt("Die Zeichenfolge ]]> steht im Text", line + countNewlines(chunk, 0, chunk.indexOf("]]>")));
+                offen.textParts.push(decodeXmlEntities(chunk, line));
             }
-            else if (root === null && trailing.trim().length > 0) {
-                throw new XmlParseError("XML_KEIN_WURZELELEMENT", "Kein gültiges XML-Wurzelelement gefunden.", line);
+            else if (chunk.trim()) {
+                if (root === null && lt < 0)
+                    throw new XmlParseError("XML_KEIN_WURZELELEMENT", "Kein gültiges XML-Wurzelelement gefunden.", line);
+                nichtWohlgeformt(root ? "Hinter dem Ende der Rechnung steht noch Text" : "Vor dem ersten Element steht Text", line + countNewlines(chunk, 0, chunk.search(/\S/)));
             }
-            break;
-        }
-        if (lt > pos) {
-            const chunk = xml.slice(pos, lt);
-            if (stack.length > 0) {
-                stack[stack.length - 1].textParts.push(decodeXmlEntities(chunk, line));
-            }
-            line += countNewlines(xml, pos, lt);
-            pos = lt;
+            line += countNewlines(xml, pos, textEnde);
+            pos = textEnde;
+            if (lt < 0)
+                break;
         }
         // Kommentar <!-- ... -->
         if (xml.startsWith("<!--", pos)) {
-            const end = xml.indexOf("-->", pos + 4);
+            const end = xml.indexOf("--", pos + 4);
             if (end < 0)
                 throw new XmlParseError("XML_KOMMENTAR_OFFEN", `Ungeschlossener XML-Kommentar ab Zeile ${line}.`, line);
+            if (xml[end + 2] !== ">")
+                nichtWohlgeformt("Ein Kommentar enthält zwei Bindestriche hintereinander", line + countNewlines(xml, pos, end));
             line += countNewlines(xml, pos, end + 3);
             pos = end + 3;
             continue;
         }
         // CDATA <![CDATA[ ... ]]>
         if (xml.startsWith("<![CDATA[", pos)) {
-            const end = xml.indexOf("]]>", pos + 9);
+            const end = xml.indexOf("]]>", pos + 9), offen = stack.at(-1);
             if (end < 0)
                 throw new XmlParseError("XML_CDATA_OFFEN", `Ungeschlossener CDATA-Abschnitt ab Zeile ${line}.`, line);
-            if (stack.length > 0) {
-                stack[stack.length - 1].textParts.push(xml.slice(pos + 9, end));
-            }
+            if (!offen)
+                nichtWohlgeformt("Ein CDATA-Abschnitt steht außerhalb der Rechnung", line);
+            offen.textParts.push(xml.slice(pos + 9, end));
             line += countNewlines(xml, pos, end + 3);
             pos = end + 3;
             continue;
@@ -118,58 +129,25 @@ export function parseXmlDocument(rawInput) {
             const end = xml.indexOf("?>", pos + 2);
             if (end < 0)
                 throw new XmlParseError("XML_PI_OFFEN", `Ungeschlossene Processing Instruction ab Zeile ${line}.`, line);
+            if (pos > 0 && /^<\?xml[\s?]/i.test(xml.slice(pos, pos + 6)))
+                nichtWohlgeformt("Die Kopfzeile <?xml …?> steht nicht ganz am Anfang der Datei", line);
             line += countNewlines(xml, pos, end + 2);
             pos = end + 2;
             continue;
         }
-        // DOCTYPE / Deklarationen <! ... >
+        // DOCTYPE und andere Deklarationen <! ... >
         if (xml.startsWith("<!", pos)) {
-            // Sicherheitsgrenze: <!ENTITY ist strikt verboten (XXE & Entity-Expansion)
-            const headSlice = xml.slice(pos, Math.min(len, pos + 4096));
-            if (/<!ENTITY\b/i.test(headSlice)) {
-                throw new XmlParseError("XML_SICHERHEIT_ENTITY_VERBOTEN", `XML-DOCTYPE mit <!ENTITY-Deklaration in Zeile ${line} wurde aus Sicherheitsgruenden (XXE-Schutz) abgewiesen.`, line);
+            if (/<!ENTITY\b/i.test(xml.slice(pos))) {
+                throw new XmlParseError("XML_SICHERHEIT_ENTITY_VERBOTEN", `XML-DOCTYPE mit <!ENTITY-Deklaration in Zeile ${line} wurde aus Sicherheitsgründen (XXE-Schutz) abgewiesen.`, line);
             }
-            // DOCTYPE kann interne [...] enthalten
-            let scan = pos + 2;
-            let bracketDepth = 0;
-            let inQuote = null;
-            while (scan < len) {
-                const ch = xml[scan];
-                if (inQuote) {
-                    if (ch === inQuote)
-                        inQuote = null;
-                }
-                else if (ch === "\"" || ch === "'") {
-                    inQuote = ch;
-                }
-                else if (ch === "[") {
-                    bracketDepth++;
-                }
-                else if (ch === "]") {
-                    if (bracketDepth > 0)
-                        bracketDepth--;
-                }
-                else if (ch === ">" && bracketDepth === 0) {
-                    break;
-                }
-                scan++;
-            }
-            if (scan >= len)
-                throw new XmlParseError("XML_DOCTYPE_OFFEN", `Ungeschlossene DOCTYPE-Deklaration ab Zeile ${line}.`, line);
-            const doctypeBody = xml.slice(pos, scan + 1);
-            if (/<!ENTITY\b/i.test(doctypeBody)) {
-                throw new XmlParseError("XML_SICHERHEIT_ENTITY_VERBOTEN", `XML-DOCTYPE mit <!ENTITY-Deklaration in Zeile ${line} wurde aus Sicherheitsgruenden (XXE-Schutz) abgewiesen.`, line);
-            }
-            line += countNewlines(xml, pos, scan + 1);
-            pos = scan + 1;
-            continue;
+            throw new XmlParseError("XML_DOCTYPE_VERBOTEN", `Die Datei enthält in Zeile ${line} eine DOCTYPE-Angabe. Sie wird aus Sicherheitsgründen nicht gelesen, auch das amtliche Prüfprogramm lehnt sie ab.`, line);
         }
         // Schließendes Tag </name>
         if (xml.startsWith("</", pos)) {
             const gt = xml.indexOf(">", pos + 2);
             if (gt < 0)
                 throw new XmlParseError("XML_SCHLUSSTAG_OFFEN", `Ungeschlossenes End-Tag ab Zeile ${line}.`, line);
-            const closeName = xml.slice(pos + 2, gt).trim();
+            const closeName = xml.slice(pos + 2, gt).trimEnd();
             const top = stack.pop();
             if (!top) {
                 throw new XmlParseError("XML_UNERWARTETES_SCHLUSSTAG", `Unerwartetes schließendes Tag </${closeName}> in Zeile ${line}.`, line);
@@ -177,12 +155,15 @@ export function parseXmlDocument(rawInput) {
             if (top.node.name !== closeName) {
                 throw new XmlParseError("XML_TAG_WIDERSPRUCH", `Tag <${top.node.name}> (Zeile ${top.node.line}) wurde mit </${closeName}> (Zeile ${line}) geschlossen.`, line);
             }
-            top.node.text = top.textParts.join("").trim();
+            const text = top.textParts.join("");
+            top.node.text = text.trim();
+            if (top.node.text && top.node.text !== text)
+                top.node.roh = text;
             line += countNewlines(xml, pos, gt + 1);
             pos = gt + 1;
             continue;
         }
-        // Öffnendes oder selbstschliessendes Tag <name attr="val" ...>
+        // Öffnendes oder selbstschließendes Tag <name attr="val" ...>
         const tagStartLine = line;
         let cursor = pos + 1;
         let quote = null;
@@ -203,70 +184,52 @@ export function parseXmlDocument(rawInput) {
         if (cursor >= len) {
             throw new XmlParseError("XML_STARTTAG_OFFEN", `Ungeschlossenes Start-Tag ab Zeile ${tagStartLine}.`, tagStartLine);
         }
-        let rawTag = xml.slice(pos + 1, cursor);
+        const selfClosing = xml[cursor - 1] === "/" && cursor - 1 > pos;
+        const tag = xml.slice(pos + 1, selfClosing ? cursor - 1 : cursor);
         line += countNewlines(xml, pos, cursor + 1);
         pos = cursor + 1;
-        let selfClosing = false;
-        if (rawTag.endsWith("/")) {
-            selfClosing = true;
-            rawTag = rawTag.slice(0, -1);
-        }
-        const trimmedTag = rawTag.trim();
-        if (!trimmedTag) {
+        if (!tag.trim()) {
             throw new XmlParseError("XML_LEERES_TAG", `Leeres Tag <> in Zeile ${tagStartLine}.`, tagStartLine);
         }
-        const nameMatch = /^([^\s=/]+)(.*)$/s.exec(trimmedTag);
-        if (!nameMatch) {
-            throw new XmlParseError("XML_UNGUELTIGER_TAGNAME", `Ungültiger Tagname in Zeile ${tagStartLine}.`, tagStartLine);
+        TAGNAME.lastIndex = 0;
+        const tagName = TAGNAME.exec(tag)?.[0];
+        if (!tagName) {
+            throw new XmlParseError("XML_UNGUELTIGER_TAGNAME", `Ungültiger Tagname in Zeile ${tagStartLine}. Ein „<“ im Text muss &lt; heißen.`, tagStartLine);
         }
-        const tagName = nameMatch[1];
-        const attrString = nameMatch[2] ?? "";
-        const parentNs = stack.length > 0 ? stack[stack.length - 1].nsMap : baseNs;
-        const currentNs = { ...parentNs };
+        const parent = stack.at(-1);
+        let raum = parent?.raum ?? WURZELRAUM;
         const rawAttrs = [];
-        const attrRegex = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-        let m;
-        while ((m = attrRegex.exec(attrString)) !== null) {
-            const aName = m[1];
-            const aRawVal = m[2] !== undefined ? m[2] : (m[3] ?? "");
-            const aVal = decodeXmlEntities(aRawVal, tagStartLine);
-            rawAttrs.push({ name: aName, value: aVal });
-            if (aName === "xmlns") {
-                currentNs[""] = aVal;
-            }
-            else if (aName.startsWith("xmlns:")) {
-                currentNs[aName.slice(6)] = aVal;
-            }
+        let gelesen = tagName.length;
+        ATTRIBUT.lastIndex = gelesen;
+        for (let m = ATTRIBUT.exec(tag); m !== null; m = ATTRIBUT.exec(tag)) {
+            gelesen = ATTRIBUT.lastIndex;
+            const name = m[1], value = decodeXmlEntities((m[2] ?? m[3] ?? "").replace(/[\t\n]/g, " "), tagStartLine);
+            rawAttrs.push({ name, value });
+            if (name === "xmlns" || name.startsWith("xmlns:"))
+                raum = new Map(raum).set(name.slice(6), value);
         }
+        if (tag.slice(gelesen).trim())
+            nichtWohlgeformt(`Im Tag <${tagName}> ist ein Attribut falsch geschrieben: ${tag.slice(gelesen).trim().slice(0, 40)}`, tagStartLine);
+        const namensraum = (prefix) => {
+            const ns = raum.get(prefix);
+            if (prefix && !ns)
+                nichtWohlgeformt(`Das Präfix „${prefix}“ in <${tagName}> ist nirgends erklärt, xmlns:${prefix} fehlt`, tagStartLine);
+            return ns ?? "";
+        };
         const { prefix, localName } = splitQName(tagName);
-        const elemNs = prefix ? (currentNs[prefix] ?? "") : (currentNs[""] ?? "");
+        const ns = namensraum(prefix);
         const attrs = {};
         const attrList = [];
-        for (const ra of rawAttrs) {
-            attrs[ra.name] = ra.value;
-            const ap = splitQName(ra.name);
-            const aNs = ap.prefix ? (currentNs[ap.prefix] ?? "") : "";
-            attrList.push({
-                name: ra.name,
-                prefix: ap.prefix,
-                localName: ap.localName,
-                ns: aNs,
-                value: ra.value,
-            });
+        for (const { name, value } of rawAttrs) {
+            const ap = splitQName(name), aNs = ap.prefix ? namensraum(ap.prefix) : "";
+            if (attrList.some((a) => a.localName === ap.localName && a.ns === aNs))
+                nichtWohlgeformt(`<${tagName}> trägt das Attribut ${name} zweimal`, tagStartLine);
+            attrs[name] = value;
+            attrList.push({ name, prefix: ap.prefix, localName: ap.localName, ns: aNs, value });
         }
-        const node = {
-            name: tagName,
-            prefix,
-            localName,
-            ns: elemNs,
-            attrs,
-            attrList,
-            children: [],
-            text: "",
-            line: tagStartLine,
-        };
-        if (stack.length > 0) {
-            stack[stack.length - 1].node.children.push(node);
+        const node = { name: tagName, prefix, localName, ns, attrs, attrList, children: [], text: "", line: tagStartLine };
+        if (parent) {
+            parent.node.children.push(node);
         }
         else {
             if (root !== null) {
@@ -278,15 +241,15 @@ export function parseXmlDocument(rawInput) {
             if (stack.length + 1 > MAX_DEPTH) {
                 throw new XmlParseError("XML_ZU_TIEF", `XML-Verschachtelungstiefe überschreitet ${MAX_DEPTH} in Zeile ${tagStartLine}.`, tagStartLine);
             }
-            stack.push({ node, nsMap: currentNs, textParts: [] });
+            stack.push({ node, raum, textParts: [] });
         }
     }
-    if (stack.length > 0) {
-        const unclosed = stack[stack.length - 1].node;
-        throw new XmlParseError("XML_NICHT_GESCHLOSSEN", `Element <${unclosed.name}> aus Zeile ${unclosed.line} wurde nicht geschlossen.`, unclosed.line);
+    const offen = stack.at(-1)?.node;
+    if (offen) {
+        throw new XmlParseError("XML_NICHT_GESCHLOSSEN", `Element <${offen.name}> aus Zeile ${offen.line} wurde nicht geschlossen.`, offen.line);
     }
     if (!root) {
-        throw new XmlParseError("XML_LEER", "Das XML-Dokument enthaelt kein Wurzelelement.", 1);
+        throw new XmlParseError("XML_LEER", "Das XML-Dokument enthält kein Wurzelelement.", 1);
     }
     return root;
 }

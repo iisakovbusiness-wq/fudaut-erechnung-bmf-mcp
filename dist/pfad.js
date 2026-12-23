@@ -1,0 +1,70 @@
+function zerlege(text, trenner) {
+    const teile = [""];
+    let tiefe = 0;
+    for (const z of text) {
+        if (z === "[")
+            tiefe++;
+        if (z === "]")
+            tiefe--;
+        if (z === trenner && tiefe === 0)
+            teile.push("");
+        else
+            teile[teile.length - 1] += z;
+    }
+    return teile;
+}
+function bedingung(text) {
+    const m = /^(!?)([^=!]+)(?:(!?)=(.*))?$/.exec(text);
+    if (!m)
+        throw new Error("Bedingung nicht lesbar: " + text);
+    const [, fehlt, pfad = "", ungleich, werte] = m;
+    return { pfad: wege(pfad), werte: werte === undefined ? null : werte.split(",").map((w) => w.toUpperCase()), verneint: Boolean(fehlt || ungleich) };
+}
+function weg(text) {
+    const tief = /^\/\//.test(text); // wie in XPath: „//Name“ sucht in jeder Tiefe
+    return zerlege(tief ? text.slice(2) : text, "/").filter(Boolean).map((teil, i) => {
+        const [name = "", ...rest] = teil.split("[");
+        return { name, tief: tief && i === 0, bedingungen: rest.length ? [...teil.slice(name.length).matchAll(/\[([^\]]*)\]/g)].map(([, b = ""]) => bedingung(b)) : [] };
+    });
+}
+const speicher = new Map();
+function wege(text) {
+    let w = speicher.get(text);
+    if (!w)
+        speicher.set(text, (w = zerlege(text, "|").map((t) => weg(t.trim()))));
+    return w;
+}
+function erfuellt(k, b) {
+    const funde = b.pfad.flatMap((w) => folge(k, w));
+    const ja = b.werte ? funde.some((t) => b.werte.includes(t.wert.toUpperCase())) : funde.some(belegt);
+    return ja !== b.verneint;
+}
+function nachfahren(k, name) {
+    return k.children.flatMap((c) => [...(c.localName === name ? [c] : []), ...nachfahren(c, name)]);
+}
+function folge(start, w) {
+    let stand = [start];
+    for (const s of w) {
+        if (s.name.startsWith("@")) {
+            const name = s.name.slice(1);
+            return stand.flatMap((k) => (k.attrs[name] === undefined ? [] : [{ knoten: k, wert: k.attrs[name].trim(), roh: k.attrs[name], attribut: true }]));
+        }
+        stand = stand.flatMap((k) => (s.name === "." ? [k] : s.tief ? nachfahren(k, s.name) : k.children.filter((c) => c.localName === s.name)))
+            .filter((k) => s.bedingungen.every((b) => erfuellt(k, b)));
+    }
+    return stand.map((knoten) => ({ knoten, wert: knoten.text.trim(), roh: knoten.roh ?? knoten.text }));
+}
+/** Ein Treffer zählt als belegt, wenn er Text oder Unterelemente trägt. Ein leeres Element ist keine Angabe. */
+export function belegt(t) {
+    return t.wert !== "" || (!t.attribut && t.knoten.children.length > 0);
+}
+/** Alle Treffer des Pfads ab `start`; der leere Pfad liefert `start` selbst. */
+export function suche(start, pfad) {
+    return pfad ? wege(pfad).flatMap((w) => folge(start, w)) : [{ knoten: start, wert: "", roh: "" }];
+}
+export function hat(start, pfad) {
+    return suche(start, pfad).some(belegt);
+}
+export function erster(start, pfad) {
+    return suche(start, pfad).find((t) => t.wert !== "")?.wert ?? null;
+}

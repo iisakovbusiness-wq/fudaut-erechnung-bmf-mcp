@@ -1,14 +1,10 @@
 /**
- * Werkzeug 4: parse_gaeb_xml
+ * Browser-Prüfer 4: parseGaebXml
  * Parst GAEB DA XML (X83 Angebotsaufforderung, X84 Angebotsabgabe, X86 Auftragserteilung; Versionen 3.2 & 3.3)
- * in sauberes, deterministisches ERP-JSON:
- * - Kopfdaten (Dateiphase, Projekt, Vergabe, Auftraggeber, Auftragnehmer, Währung, OZ-Maske)
- * - Hierarchische Los-/Titel-Struktur (BoQCtgy)
- * - Alle Positionen (OZ, Menge, Einheit, EP, ausgewiesener GP, exakt berechneter GP, Kurz-/Langtext, Bedarfsstatus)
- * - Automatischer Summenabgleich je Position, je Los/Titel und für das gesamte Leistungsverzeichnis.
+ * in sauberes, deterministisches ERP-JSON inkl. OZ, Positionen und Summenprüfung.
  */
 import { centsAlsDeutsch, centsAlsIso, mulScaled, parseXmlAmount, parseXmlScaled, prozentAufCent, scaledAlsText, scaledToCents, } from "./math.js";
-import { XmlParseError, childByLocal, childrenByLocal, collectPlainText, pathByLocal, parseXmlDocument, textAtPath, } from "./xml.js";
+import { XmlParseError, childByLocal, childrenByLocal, collectPlainText, parseXmlDocument, pathByLocal, textAtPath, } from "./xml.js";
 const PHASE_NAMES = {
     X81: "Leistungsbeschreibung",
     X82: "Kostenansatz",
@@ -70,7 +66,7 @@ function extrahiereItemTexte(itemNode) {
 }
 export function parseGaebXml(xml, dateiname) {
     if (!xml || !xml.trim()) {
-        throw new Error("Kein XML-Inhalt für parse_gaeb_xml übergeben.");
+        throw new Error("Kein XML-Inhalt für parseGaebXml übergeben.");
     }
     let root;
     try {
@@ -103,7 +99,7 @@ export function parseGaebXml(xml, dateiname) {
                 preiseErwartet: false,
                 berechneteNettoCent: 0,
                 berechneteNettoIso: "0.00",
-                berechneteNettoDeutsch: "0,00 EUR",
+                berechneteNettoDeutsch: "0,00\u00A0EUR",
                 ausgewieseneNettoCent: null,
                 ausgewieseneNettoIso: null,
                 ausgewieseneNettoDeutsch: null,
@@ -129,7 +125,6 @@ export function parseGaebXml(xml, dateiname) {
     }
     const gaebInfo = childByLocal(root, "GAEBInfo");
     const prjInfo = childByLocal(root, "PrjInfo");
-    const award = childByLocal(root, "Award") ?? childByLocal(root, "BoQ")?.children ? root : undefined;
     const awardNode = childByLocal(root, "Award");
     const awardInfo = childByLocal(awardNode, "AwardInfo");
     const boq = childByLocal(awardNode, "BoQ") ?? childByLocal(root, "BoQ");
@@ -242,7 +237,7 @@ export function parseGaebXml(xml, dateiname) {
                     code: "GAEB_POSITIONS_EIN_CENT_RUNDUNG",
                     oz,
                     zeile: itemNode.line,
-                    meldung: `Position ${oz}: 0,01 EUR Rundungsdifferenz zwischen Menge * EP (${centsAlsDeutsch(gpBerechnetCent, waehrung)}) und IT (${centsAlsDeutsch(gpAusgewiesenCent, waehrung)}).`,
+                    meldung: `Position ${oz}: 0,01\u00A0EUR Rundungsdifferenz zwischen Menge * EP (${centsAlsDeutsch(gpBerechnetCent, waehrung)}) und IT (${centsAlsDeutsch(gpAusgewiesenCent, waehrung)}).`,
                 });
             }
         }
@@ -301,7 +296,6 @@ export function parseGaebXml(xml, dateiname) {
         let berechneteSummeCent = 0;
         let positionenAnzahl = 0;
         const untergruppen = [];
-        // Kinder können direkt unter BoQCtgy oder unter BoQCtgy/BoQBody liegen
         const containerNodes = [ctgyNode, ...childrenByLocal(ctgyNode, "BoQBody")];
         for (const cont of containerNodes) {
             for (const subCtgy of childrenByLocal(cont, "BoQCtgy")) {
@@ -379,7 +373,6 @@ export function parseGaebXml(xml, dateiname) {
             meldung: `Phase ${dateiphase} (${phasenBezeichnung}): ${positionen.length} Ausschreibungspositionen ohne Einheitspreise gelesen (erwartungsgemäß für X83).`,
         });
     }
-    // Gesamtsummen aus BoQInfo/Totals oder BoQ/Totals prüfen
     const boqTotals = childByLocal(boqInfo, "Totals") ?? childByLocal(boq, "Totals");
     const totalNetRaw = textAtPath(boqTotals, "Total")?.trim() ?? textAtPath(boqTotals, "TotalNet")?.trim() ?? null;
     const totalNetParsed = totalNetRaw !== null && totalNetRaw !== "" ? parseXmlAmount(totalNetRaw) : null;
@@ -411,7 +404,7 @@ export function parseGaebXml(xml, dateiname) {
                 code: "GAEB_GESAMTSUMME_EIN_CENT_RUNDUNG",
                 oz: null,
                 zeile: boqTotals?.line ?? root.line,
-                meldung: `Ausgewiesene LV-Gesamtsumme Netto weicht um 0,01 EUR von der berechneten Positionssumme ab.`,
+                meldung: "Ausgewiesene LV-Gesamtsumme Netto weicht um 0,01\u00A0EUR von der berechneten Positionssumme ab.",
             });
         }
     }

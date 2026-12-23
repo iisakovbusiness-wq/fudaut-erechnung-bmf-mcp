@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * server.ts: Lokaler stdio-MCP-Server für deutsche E-Rechnungs-, JTL-PDF/A-3-XMP-, Shopware-Storno- und GAEB-Prüfungen.
+ * server.ts: lokaler MCP-Server über stdio für E-Rechnungen, ZUGFeRD-Metadaten, Shopware-Gutschriften und GAEB-Dateien.
  *
  * Sicherheitsgrenzen im Serverprozess:
  *   1. Strikte Ordnergrenze (ERECHNUNG_ORDNER, Standard: Arbeitsverzeichnis). Alle Dateipfade werden samt realpathSync
- *      gegen diesen Wurzelordner geprüft; "..", Pfade außerhalb sowie symbolische Verknüpfungen/Junctions nach draussen
+ *      gegen diesen Wurzelordner geprüft; "..", Pfade außerhalb sowie symbolische Verknüpfungen/Junctions nach außen
  *      werden abgewiesen. Dateien über 20 MB werden nicht gelesen.
  *   2. Rein lesender Betrieb (readOnlyHint: true auf allen vier Werkzeugen, 0 Schreibzugriffe, 0 Netzwerkaufrufe).
- *   3. Datensparsames Protokoll auf stderr (Zeitpunkt, Werkzeug, Quelle, Kurzstatus; niemals Kundennamen, Texte oder Beträge).
+ *   3. Datensparsames Protokoll auf stderr (Zeitpunkt, Werkzeug, Quelle, Kurzstatus; niemals Inhalte der Rechnung).
  */
 
 import fs from "node:fs";
@@ -21,10 +21,20 @@ import { Pdfa3XmpCheckResult, checkZugferdPdfa3Xmp } from "./pdfa3Xmp.js";
 import { ShopwareStornoCheckResult, checkShopwareStornoMath } from "./shopwareStorno.js";
 import { GaebParseResult, parseGaebXml } from "./gaebParser.js";
 import { centsAlsDeutsch } from "./math.js";
+import { xmlText } from "./pdfContainer.js";
 
 export const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export const SERVER_VERSION = "1.0.0";
+export const SERVER_VERSION = "2.0.0";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
+
+/** Kopfzeile eines Berichts: Zahl der Fehler und Warnungen, mit Zusatz, wenn kein Fehler gefunden wurde. */
+function ergebnisZeile(r: { fehlerAnzahl: number; warnungAnzahl: number }, ohneFehler = ""): string {
+  const zahl = (n: number, einzahl: string, mehrzahl: string) => `${n} ${n === 1 ? einzahl : mehrzahl}`;
+  const warnungen = zahl(r.warnungAnzahl, "Warnung", "Warnungen");
+  return r.fehlerAnzahl > 0
+    ? `Ergebnis: ${zahl(r.fehlerAnzahl, "Fehler", "Fehler")}, ${warnungen}`
+    : `Ergebnis: kein Fehler gefunden, ${warnungen}${ohneFehler}`;
+}
 
 function schreibeProtokoll(werkzeug: string, quelle: string, ergebnis: string): void {
   console.error(
@@ -37,7 +47,7 @@ function schreibeProtokoll(werkzeug: string, quelle: string, ergebnis: string): 
   );
 }
 
-/** Löst einen relativen Pfad sicher innerhalb von basisOrdner auf; weist Ausbrüche und Symlinks/Junctions nach draussen ab. */
+/** Löst einen relativen Pfad sicher innerhalb von basisOrdner auf; weist Ausbrüche und Symlinks/Junctions nach außen ab. */
 export function sichereDateiImOrdner(basisReal: string, pfadEingabe: string): { vollPfad: string; relativ: string; bytes: Buffer } {
   const voll = path.resolve(basisReal, String(pfadEingabe));
   const pruefeDrinnen = (zielPfad: string): void => {
@@ -72,7 +82,7 @@ export function sichereDateiImOrdner(basisReal: string, pfadEingabe: string): { 
 
 export function formatiereBmfBericht(r: BmfCheckResult): string {
   const kopf = [
-    `Status: ${r.ok ? "BESTANDEN (0 Fehler)" : `NICHT BESTANDEN (${r.fehlerAnzahl} Fehler, ${r.warnungAnzahl} Warnungen)`}`,
+    ergebnisZeile(r, " (keine amtliche Annahme)"),
     `Format: ${r.syntax ?? "unbekannt"} (${r.quelleTyp}), Typcode BT-3: ${r.typcode ?? "?"}, Positionen: ${r.positionenAnzahl}, Anhänge BG-24: ${r.anhaengeAnzahl}`,
     `Summen: Netto BT-109 = ${r.summen.bt109SteuerbasisCent !== null ? centsAlsDeutsch(r.summen.bt109SteuerbasisCent, r.waehrung) : "?"}, Brutto BT-112 = ${r.summen.bt112BruttoCent !== null ? centsAlsDeutsch(r.summen.bt112BruttoCent, r.waehrung) : "?"}, Vorausgezahlt BT-113 = ${centsAlsDeutsch(r.summen.bt113VorausbezahltCent, r.waehrung)}, Zahlbetrag BT-115 = ${r.summen.zahlbetragDeutsch ?? "?"}`,
   ];
@@ -86,10 +96,16 @@ export function formatiereBmfBericht(r: BmfCheckResult): string {
   return kopf.join("\n");
 }
 
+/** Ergebnis ohne den Rohtext der Rechnung: Den braucht nur, wer die Prüfungen im selben Programm verkettet. */
+export function xmpErgebnis(r: Pdfa3XmpCheckResult): Record<string, unknown> {
+  const { xmlInhalt: _rohtext, ...eingebettetesXml } = r.eingebettetesXml;
+  return { ...r, eingebettetesXml };
+}
+
 export function formatiereXmpBericht(r: Pdfa3XmpCheckResult): string {
   const kopf = [
-    `Status: ${r.ok ? "BESTANDEN (PDF/A-3 XMP & XML konsistent)" : `NICHT BESTANDEN (${r.fehlerAnzahl} Fehler, ${r.warnungAnzahl} Warnungen)`}`,
-    `WAWI-86919 betroffen: ${r.wawi86919Betroffen ? "JA" : "nein"} | PDF/A: ${r.pdfa.part ?? "?"}${r.pdfa.conformance ?? ""} | Extension-Schema deklariert: ${r.zugferdXmp.extensionSchemaDeklariert ? "ja" : "nein"}`,
+    ergebnisZeile(r, " (nur Metadaten und eingebettetes XML, keine vollständige PDF/A-Prüfung)"),
+    `PDF/A: ${r.pdfa.part ? `${r.pdfa.part}${r.pdfa.conformance ?? ""}` : "keine Kennung"}, Beschreibung der ZUGFeRD-Felder (pdfaExtension:schemas): ${r.zugferdXmp.extensionSchemaDeklariert ? "vorhanden" : "fehlt"}`,
     `XMP: DocumentType=${r.zugferdXmp.documentType ?? "fehlt"}, DocumentFileName=${r.zugferdXmp.documentFileName ?? "fehlt"}, Version=${r.zugferdXmp.version ?? "fehlt"}, ConformanceLevel=${r.zugferdXmp.conformanceLevel ?? "fehlt"}`,
     `Eingebettetes XML: ${r.eingebettetesXml.vorhanden ? `ja (${r.eingebettetesXml.dateinamenImPdf.join(", ") || "inline"}, Zahlbetrag ${r.eingebettetesXml.zahlbetragCent !== null ? centsAlsDeutsch(r.eingebettetesXml.zahlbetragCent, r.eingebettetesXml.waehrung ?? "EUR") : "?"})` : "FEHLT"}`,
   ];
@@ -105,7 +121,7 @@ export function formatiereXmpBericht(r: Pdfa3XmpCheckResult): string {
 
 export function formatiereStornoBericht(r: ShopwareStornoCheckResult): string {
   const kopf = [
-    `Status: ${r.ok ? "BESTANDEN (0 Vorzeichen- und Rundungsfehler)" : `NICHT BESTANDEN (${r.fehlerAnzahl} Fehler: ${r.vorzeichenfehlerAnzahl} Vorzeichen, ${r.rundungsfehlerAnzahl} Rundung > 0,01 EUR)`}`,
+    ergebnisZeile(r, " (nur Vorzeichen, Bezug und Rundung)"),
     `Format: ${r.syntax ?? "unbekannt"}, Typcode: ${r.typcode ?? "?"}, Bezugsrechnungen BT-25: ${r.bezugsrechnungen.length > 0 ? r.bezugsrechnungen.join(", ") : "keine"}, Max. Rundungsdrift: ${centsAlsDeutsch(r.maxRundungsdriftCent, r.waehrung)}`,
   ];
   if (r.befunde.length > 0) {
@@ -120,7 +136,7 @@ export function formatiereStornoBericht(r: ShopwareStornoCheckResult): string {
 
 export function formatiereGaebBericht(r: GaebParseResult): string {
   const kopf = [
-    `Status: ${r.ok ? "BESTANDEN" : `ABWEICHUNG / FEHLER (${r.fehlerAnzahl} Fehler, ${r.warnungAnzahl} Warnungen)`}`,
+    ergebnisZeile(r),
     `GAEB-Phase: ${r.kopf.dateiphase} (${r.kopf.phasenBezeichnung}), Version ${r.kopf.gaebVersion ?? "?"}, Projekt: ${r.kopf.projektname ?? r.kopf.projektnummer ?? "?"}`,
     `Positionen: ${r.summen.positionenGesamt} gesamt (${r.summen.bepreistePositionen} bepreist), Berechnet Netto: ${r.summen.berechneteNettoDeutsch}, Ausgewiesen Netto: ${r.summen.ausgewieseneNettoDeutsch ?? "nicht ausgewiesen"}${r.summen.abweichungNettoCent !== null ? `, Differenz: ${centsAlsDeutsch(r.summen.abweichungNettoCent, r.kopf.waehrung)}` : ""}`,
   ];
@@ -144,9 +160,9 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
   server.registerTool(
     "check_bmf_2026_erechnung",
     {
-      title: "BMF 15.10.2026 & EN 16931 E-Rechnung prüfen",
+      title: "E-Rechnung prüfen (XRechnung, ZUGFeRD, EN 16931)",
       description:
-        "Prüft XRechnung 3.0 und ZUGFeRD 2.3 (UBL 2.1 Invoice/CreditNote, UN/CEFACT CII XML oder hybride PDF/A-3) deterministisch auf EN-16931-Kernarithmetik (BT-106, BT-109, BT-110, BT-112, BT-115), die Sonderregeln des BMF-Schreibens vom 15.10.2026 für Bau-/SHK-Abschlags- und Schlussrechnungen (BT-113 Vorauszahlung, Einzelaufstellung in BT-22/BT-25 oder Anhang BG-24, konkrete Leistungsbeschreibung BT-153/BT-154 bzw. LV-Anhang BG-24) sowie Storno-/Gutschrifts-Typcodes (381/384/389) und Rabatt-Vorzeichenfehler. Rein lokal, keine externen APIs.",
+        "Prüft eine E-Rechnung (XRechnung, ZUGFeRD-PDF oder XML nach EN 16931 in UBL oder CII): Aufbau, Pflichtangaben, Codelisten, Summen und Steueraufschlüsselung. Ein Fehler heißt, das amtliche Prüfprogramm der KoSIT nimmt die Rechnungsdaten nicht an. Umgekehrt ist ein Ergebnis ohne Fehler keine amtliche Annahme. Warnungen gehen darüber hinaus, zum Beispiel zu Abschlags- und Schlussrechnungen nach dem BMF-Schreiben vom 15.10.2026. Nicht geprüft: Zusatzregeln von Peppol, ZUGFeRD EXTENDED und CVD. Rein lokal, ohne Netzwerkzugriff.",
       inputSchema: z.object({
         pfad: z
           .string()
@@ -212,15 +228,15 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
           logQuelle = datei.relativ;
           const istPdf = datei.bytes.subarray(0, 5).toString("latin1") === "%PDF-" || /\.pdf$/i.test(pfad);
           result = istPdf
-            ? checkBmf2026Erechnung({ pdfBytes: datei.bytes })
-            : checkBmf2026Erechnung({ xml: datei.bytes.toString("utf8") });
+            ? await checkBmf2026Erechnung({ pdfBytes: datei.bytes })
+            : await checkBmf2026Erechnung({ xml: datei.bytes });
         } else {
-          result = checkBmf2026Erechnung({ xml });
+          result = await checkBmf2026Erechnung({ xml });
         }
         schreibeProtokoll(
           "check_bmf_2026_erechnung",
           logQuelle,
-          result.ok ? "ok" : `${result.fehlerAnzahl} Fehler, ${result.warnungAnzahl} Warnungen`,
+          `${result.fehlerAnzahl} Fehler, ${result.warnungAnzahl} Warnungen`,
         );
         return {
           content: [{ type: "text" as const, text: formatiereBmfBericht(result) }],
@@ -240,9 +256,9 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
   server.registerTool(
     "check_zugferd_pdfa3_xmp",
     {
-      title: "ZUGFeRD / Factur-X PDF/A-3 XMP & JTL WAWI-86919 prüfen",
+      title: "Metadaten eines ZUGFeRD- oder Factur-X-PDF prüfen",
       description:
-        "Analysiert rohe PDF/A-3-Dateien oder XMP-Metadaten gezielt auf den JTL-Wawi-Fehler WAWI-86919 (leeres oder fehlerhaftes fx:Version / zf:Version-Feld, fehlendes pdfaExtension:schemas für Factur-X/ZUGFeRD, fehlendes eingebettetes factur-x.xml/zugferd-invoice.xml) sowie Dokumenttyp- und Summenabweichungen zwischen XMP, eingebettetem XML und optionalen Referenzbeträgen.",
+        "Prüft die XMP-Metadaten eines ZUGFeRD- oder Factur-X-PDF: PDF/A-3-Kennung, Versionsangabe (fehlt sie, ist das der Fall aus dem JTL-Ticket WAWI-86919), Beschreibung der ZUGFeRD-Felder (pdfaExtension:schemas), eingebettetes Rechnungs-XML und Abweichungen zwischen Metadaten, XML und erwarteten Beträgen. Keine vollständige PDF/A-Prüfung; die Rechnungsdaten selbst prüft check_bmf_2026_erechnung.",
       inputSchema: z.object({
         pfad: z
           .string()
@@ -324,15 +340,15 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
           logQuelle = datei.relativ;
           const istPdf = datei.bytes.subarray(0, 5).toString("latin1") === "%PDF-" || /\.pdf$/i.test(pfad);
           result = istPdf
-            ? checkZugferdPdfa3Xmp({
+            ? await checkZugferdPdfa3Xmp({
                 pdfBytes: datei.bytes,
                 embeddedXml,
                 erwartetNettoCent,
                 erwartetBruttoCent,
                 erwartetZahlbetragCent,
               })
-            : checkZugferdPdfa3Xmp({
-                xmpXml: datei.bytes.toString("utf8"),
+            : await checkZugferdPdfa3Xmp({
+                xmpXml: xmlText(datei.bytes),
                 embeddedXml,
                 erwartetNettoCent,
                 erwartetBruttoCent,
@@ -341,7 +357,7 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
         } else if (pdfBase64) {
           const buf = Buffer.from(pdfBase64, "base64");
           if (buf.length > MAX_FILE_SIZE) throw new Error("Dekodierte PDF überschreitet 20 MB.");
-          result = checkZugferdPdfa3Xmp({
+          result = await checkZugferdPdfa3Xmp({
             pdfBytes: buf,
             embeddedXml,
             erwartetNettoCent,
@@ -349,7 +365,7 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
             erwartetZahlbetragCent,
           });
         } else {
-          result = checkZugferdPdfa3Xmp({
+          result = await checkZugferdPdfa3Xmp({
             xmpXml,
             embeddedXml,
             erwartetNettoCent,
@@ -360,11 +376,11 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
         schreibeProtokoll(
           "check_zugferd_pdfa3_xmp",
           logQuelle,
-          result.ok ? "ok" : `wawi86919=${result.wawi86919Betroffen}, ${result.fehlerAnzahl} Fehler`,
+          `${result.fehlerAnzahl} Fehler, ${result.warnungAnzahl} Warnungen`,
         );
         return {
           content: [{ type: "text" as const, text: formatiereXmpBericht(result) }],
-          structuredContent: result as unknown as Record<string, unknown>,
+          structuredContent: xmpErgebnis(result),
         };
       } catch (err) {
         schreibeProtokoll("check_zugferd_pdfa3_xmp", quelleLabel, "Aufruffehler");
@@ -380,9 +396,9 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
   server.registerTool(
     "check_shopware_storno_math",
     {
-      title: "Shopware 6 B2B Storno-, Gutschrifts- & Rundungspruefung",
+      title: "Gutschriften und Rechnungskorrekturen nachrechnen (Shopware 6)",
       description:
-        "Prüft B2B-Gutschriften (381), Rechnungskorrekturen (384), Stornos, Positionen und Dokument-/Positionsnachlaesse (BG-20/BG-21, BG-27/BG-28) in UBL 2.1 und UN/CEFACT CII auf Vorzeichenumkehr, negative Einzelpreise (BR-27), fehlende Bezugsrechnungen (BT-25) und Brutto-zu-Netto-Rundungsdrift > 0,01 EUR.",
+        "Rechnet Gutschriften (381), Rechnungskorrekturen (384) und Stornos in UBL 2.1 und UN/CEFACT CII nach: vertauschte Vorzeichen, negative Einzelpreise (BR-27), fehlende Bezugsrechnung (BT-25), Nachlässe und Zuschläge auf Dokument und Position (BG-20/BG-21, BG-27/BG-28) und Rundungsabweichungen über 0,01 EUR. Alle übrigen Regeln prüft check_bmf_2026_erechnung.",
       inputSchema: z.object({
         pfad: z.string().min(1).optional().describe("Relativer Pfad zur Rechnungs-/Gutschrifts-XML-Datei im freigegebenen Ordner"),
         xml: z.string().min(1).optional().describe("Direkter XML-Inhalt (UBL 2.1 oder UN/CEFACT CII)"),
@@ -443,17 +459,17 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
           throw new Error("Bitte entweder 'pfad' oder 'xml' angeben.");
         }
         let logQuelle = "inline-xml";
-        let xmlText = xml ?? "";
+        let inhalt = xml ?? "";
         if (pfad) {
           const datei = sichereDateiImOrdner(basisReal, pfad);
           logQuelle = datei.relativ;
-          xmlText = datei.bytes.toString("utf8");
+          inhalt = xmlText(datei.bytes);
         }
-        const result = checkShopwareStornoMath(xmlText);
+        const result = checkShopwareStornoMath(inhalt);
         schreibeProtokoll(
           "check_shopware_storno_math",
           logQuelle,
-          result.ok ? "ok" : `${result.vorzeichenfehlerAnzahl} Vorzeichen-, ${result.rundungsfehlerAnzahl} Rundungsfehler`,
+          `${result.fehlerAnzahl} Fehler, ${result.warnungAnzahl} Warnungen`,
         );
         return {
           content: [{ type: "text" as const, text: formatiereStornoBericht(result) }],
@@ -487,9 +503,9 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
   server.registerTool(
     "parse_gaeb_xml",
     {
-      title: "GAEB DA XML (X83/X84/X86) nach ERP-JSON parsen",
+      title: "GAEB-Dateien X83, X84 und X86 lesen und nachrechnen",
       description:
-        "Parst GAEB DA XML Leistungsverzeichnisse (X83 Angebotsaufforderung, X84 Angebotsabgabe, X86 Auftragserteilung; Versionen 3.2 und 3.3) in sauberes, strukturiertes ERP-JSON inklusive Projekt-/Vergabekopf, Los-/Titel-Hierarchie, Ordnungszahl (OZ), Menge, Einheit, Einheitspreis (EP), Gesamtpreis (GP) sowie exaktem Abgleich zwischen berechneter und ausgewiesener Gesamtsumme.",
+        "Liest Leistungsverzeichnisse in GAEB DA XML (X83 Angebotsaufforderung, X84 Angebotsabgabe, X86 Auftragserteilung; Versionen 3.2 und 3.3) als JSON: Projekt und Vergabe, Lose und Titel, Ordnungszahl (OZ), Menge, Einheit, Einheitspreis (EP) und Gesamtpreis (GP), dazu der Vergleich der berechneten mit der ausgewiesenen Summe.",
       inputSchema: z.object({
         pfad: z
           .string()
@@ -576,15 +592,15 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
           throw new Error("Bitte entweder 'pfad' oder 'xml' angeben.");
         }
         let logQuelle = quelleLabel;
-        let xmlText = xml ?? "";
+        let inhalt = xml ?? "";
         let hintName = dateiname;
         if (pfad) {
           const datei = sichereDateiImOrdner(basisReal, pfad);
           logQuelle = datei.relativ;
-          xmlText = datei.bytes.toString("utf8");
+          inhalt = xmlText(datei.bytes);
           hintName = pfad;
         }
-        const result = parseGaebXml(xmlText, hintName);
+        const result = parseGaebXml(inhalt, hintName);
         schreibeProtokoll(
           "parse_gaeb_xml",
           logQuelle,

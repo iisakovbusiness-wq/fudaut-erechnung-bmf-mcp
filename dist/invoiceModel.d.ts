@@ -2,7 +2,7 @@
  * Kanonisches EN-16931-Rechnungsmodell für UBL 2.1 (Invoice & CreditNote) und UN/CEFACT CII (CrossIndustryInvoice).
  * Extrahiert alle Geschäftsbegriffe (BT/BG) samt Zeilennummern und Festkomma-Werten.
  */
-import { XmlNode } from "./xml.js";
+import { type XmlNode } from "./xml.js";
 export type InvoiceSyntax = "UBL_INVOICE" | "UBL_CREDIT_NOTE" | "CII";
 export interface AllowanceChargeEntry {
     istZuschlag: boolean;
@@ -64,10 +64,17 @@ export interface AttachmentEntry {
     dateiname: string | null;
     mimeCode: string | null;
     hatEingebettetesObjekt: boolean;
+    decodierteBytes?: number | null;
+    base64Gueltig?: boolean | null;
+    xmlPfad?: string;
     uri: string | null;
     zeile: number;
 }
 export interface MonetaryTotals {
+    fremd?: {
+        summe: number;
+        fehler: number[];
+    } | null;
     positionenNettoSummeCent: number | null;
     positionenNettoZeile: number;
     nachlaesseSummeCent: number | null;
@@ -106,9 +113,20 @@ export interface NormalizedInvoice {
     lieferdatum: string | null;
     abrechnungszeitraumVon: string | null;
     abrechnungszeitraumBis: string | null;
+    kopf: {
+        verkaeuferSchemaFehlt: boolean;
+        kaeuferSchemaFehlt: boolean;
+        verkaeuferAdresse: boolean;
+        kaeuferAdresse: boolean;
+        zahlung: boolean;
+        kontakt: boolean;
+        ungueltigeUblBelege: number[];
+    };
     verkaeuferName: string | null;
     verkaeuferUstId: string | null;
     verkaeuferSteuernummer: string | null;
+    verkaeuferLand: string | null;
+    steuervertreterUstId: string | null;
     kaeuferName: string | null;
     kaeuferUstId: string | null;
     notizen: NoteEntry[];
@@ -120,5 +138,12 @@ export interface NormalizedInvoice {
     positionen: InvoiceLineEntry[];
     summen: MonetaryTotals;
 }
+/** BR-CO-16 im Kern, BR-DEX-09 bei der XRechnung-Extension. Keine
+ * Teilrechnung aus beschädigten oder nicht lesbaren Fremdforderungen. */
+export declare function erwarteterZahlbetrag(s: MonetaryTotals): number | null;
+/** ZUGFeRD EXTENDED kennt Angaben über die EN 16931 hinaus, zum Beispiel Versandkosten als eigene Gruppe. */
+export declare function istExtended(profil: string | null): boolean;
+/** Gruppen- und Infozeilen in ZUGFeRD EXTENDED gliedern die Rechnung, ihr Betrag zählt nicht mit. */
+export declare function istGliederungszeile(position: XmlNode): boolean;
 /** Erkennt UBL 2.1 (Invoice / CreditNote) oder UN/CEFACT CII anhand des Wurzelelements und extrahiert das Modell. */
 export declare function extractInvoiceModel(root: XmlNode): NormalizedInvoice;

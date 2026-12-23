@@ -1,0 +1,26 @@
+fudaut-erechnung-bmf-mcp
+Copyright (c) 2026 Ilia Isakov, Fudaut (MIT licence, see LICENSE)
+
+This project contains data derived from the following works. The Apache License 2.0 is in LICENSES/Apache-2.0.txt.
+
+1. XRechnung test suite, release 2026-08-31, Apache License 2.0
+   https://github.com/itplr-kosit/xrechnung-testsuite
+   Used in scripts/erechnung/amtliche-faelle.json. Test invoices serve as base documents. The file holds changed versions of them,
+   for example with one element removed, together with the verdict of the KoSIT validator.
+
+2. Validator configuration for XRechnung 3.0.2, release 2026-08-31, Apache License 2.0
+   https://github.com/itplr-kosit/validator-configuration-xrechnung
+   Used in src/amtliche-daten.ts for the code lists of the XRechnung rules. The NOTICE file of that work reads:
+
+     KoSIT XML-Validator Configuration for XRechnung
+     Copyright 2020 Koordinierungsstelle für IT-Standards
+
+     This product includes software developed by
+     Coordination Office for IT-Standards (http://www.xoev.de/).
+
+3. Validation rules for EN 16931, published for CEN/TC 434, European Union Public Licence 1.2
+   https://github.com/ConnectingEurope/eInvoicing-EN16931
+   Contained in work 2. Used in src/amtliche-daten.ts: only the code values listed in the rules BR-CL-*, no rule texts and no program code.
+
+4. Schema files UBL 2.1 (OASIS) and Cross Industry Invoice D16B (UN/CEFACT)
+   Contained in work 2. Used in src/amtliche-daten.ts: only the names, order and number of elements and the names of attributes.

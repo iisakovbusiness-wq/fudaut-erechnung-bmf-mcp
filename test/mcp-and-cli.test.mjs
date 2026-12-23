@@ -14,6 +14,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 const ROOT_DIR = fileURLToPath(new URL("../", import.meta.url));
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version;
 const CLI_ENTRY = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const FIXTURES = fileURLToPath(new URL("../fixtures/", import.meta.url));
 
@@ -61,7 +62,7 @@ after(async () => {
 test("MCP stdio: Server meldet sich korrekt und registriert alle 4 Werkzeuge mit Schema und readOnlyHint", async () => {
   assert.deepEqual(mcpClient.getServerVersion(), {
     name: "fudaut-erechnung-bmf-mcp",
-    version: "1.0.0",
+    version: VERSION,
   });
 
   const { tools } = await mcpClient.listTools();
@@ -93,11 +94,18 @@ test("MCP stdio: alle 4 Werkzeuge liefern strukturierte Ergebnisse für valide u
 
   const bmfBad = await mcpClient.callTool({
     name: "check_bmf_2026_erechnung",
-    arguments: { pfad: "bmf-schlussrechnung-defekt-bt113-cii.xml" },
+    arguments: { pfad: "bmf-lv-pauschal-defekt-ohne-bg24.xml" },
   });
   assert.equal(bmfBad.isError ?? false, false);
   assert.equal(bmfBad.structuredContent.ok, false);
-  assert.ok(bmfBad.structuredContent.fehlerAnzahl >= 2);
+  assert.equal(bmfBad.structuredContent.fehlerAnzahl, 1);
+
+  const bmfWarnung = await mcpClient.callTool({
+    name: "check_bmf_2026_erechnung",
+    arguments: { pfad: "bmf-schlussrechnung-defekt-bt113-cii.xml" },
+  });
+  assert.equal(bmfWarnung.structuredContent.ok, true);
+  assert.equal(bmfWarnung.structuredContent.warnungAnzahl, 2);
 
   const xmpBad = await mcpClient.callTool({
     name: "check_zugferd_pdfa3_xmp",
@@ -158,7 +166,7 @@ test("MCP Protokoll auf stderr: strukturierte JSON-Zeilen ohne Firmennamen, Posi
   assert.doesNotMatch(stderrLog, /Beispiel SHK|Wärmepumpe|29750|17850|25667/);
 });
 
-test("CLI-Modus: Exit-Code 0 bei validen Dateien, Exit-Code 1 bei Defekten, Exit-Code 2 bei fehlender Datei", () => {
+test("CLI-Modus: Exit-Code 0 bei validen Dateien, Exit-Code 1 bei Defekten, Exit-Code 2 bei fehlender Datei", async () => {
   const run = (args) =>
     spawnSync(process.execPath, [CLI_ENTRY, ...args], {
       cwd: ROOT_DIR,
@@ -168,15 +176,22 @@ test("CLI-Modus: Exit-Code 0 bei validen Dateien, Exit-Code 1 bei Defekten, Exit
 
   const ver = run(["--version"]);
   assert.equal(ver.status, 0);
-  assert.equal(ver.stdout.trim(), "1.0.0");
+  assert.equal(ver.stdout.trim(), VERSION);
 
   const okBmf = run(["check-bmf", "fixtures/bmf-schlussrechnung-valide-ubl.xml", "--json"]);
   assert.equal(okBmf.status, 0);
   assert.equal(JSON.parse(okBmf.stdout).ok, true);
 
-  const badBmf = run(["check-bmf", "fixtures/bmf-schlussrechnung-defekt-bt113-cii.xml"]);
+  const badBmf = run(["check", "fixtures/bmf-lv-pauschal-defekt-ohne-bg24.xml"]);
   assert.equal(badBmf.status, 1);
-  assert.match(badBmf.stdout, /BMF_2026_BT113_FEHLT_BEI_ABSCHLAGSABZUG/);
+  assert.match(badBmf.stdout, /EN16931_BR_CO_15_BT112_BRUTTO/);
+
+  // Amtlich zulässig, aber entgegen dem BMF-Schreiben: Warnung, die nur --strict zum Abbruch macht
+  const warnung = run(["check", "fixtures/bmf-schlussrechnung-defekt-bt113-cii.xml"]);
+  assert.equal(warnung.status, 0);
+  assert.match(warnung.stdout, /WARNUNG\] BMF_2026_BT113_FEHLT_BEI_ABSCHLAGSABZUG/);
+  assert.equal(run(["check", "fixtures/bmf-schlussrechnung-defekt-bt113-cii.xml", "--strict"]).status, 1);
+  assert.equal(run(["check", "fixtures/bmf-schlussrechnung-valide-ubl.xml", "--strict"]).status, 0);
 
   const okXmp = run(["check-xmp", "fixtures/zugferd-valide-pdfa3.pdf"]);
   assert.equal(okXmp.status, 0);
@@ -184,6 +199,7 @@ test("CLI-Modus: Exit-Code 0 bei validen Dateien, Exit-Code 1 bei Defekten, Exit
   const badXmp = run(["check-xmp", "fixtures/jtl-wawi-86919-defekt-pdfa3.pdf", "--json"]);
   assert.equal(badXmp.status, 1);
   assert.equal(JSON.parse(badXmp.stdout).wawi86919Betroffen, true);
+  assert.equal(badXmp.stdout.includes("CrossIndustryInvoice"), false, "Der Rohtext der Rechnung gehört nicht in die Ausgabe");
 
   const badStorno = run(["check-storno", "fixtures/shopware-storno-defekt-cii.xml"]);
   assert.equal(badStorno.status, 1);
@@ -199,7 +215,73 @@ test("CLI-Modus: Exit-Code 0 bei validen Dateien, Exit-Code 1 bei Defekten, Exit
   assert.equal(missing.status, 2);
 });
 
-test("Metadaten-Konsistenz (package.json, server.json, glama.json, Dockerfile, LICENSE)", () => {
+test("CLI-Modus: mehrere Dateien, falsche Aufrufe und zu große Dateien", async () => {
+  const run = (args) => spawnSync(process.execPath, [CLI_ENTRY, ...args], { cwd: ROOT_DIR, encoding: "utf8", windowsHide: true });
+  const gut = "fixtures/bmf-schlussrechnung-valide-ubl.xml", warnung = "fixtures/bmf-schlussrechnung-defekt-bt113-cii.xml", schlecht = "fixtures/bmf-lv-pauschal-defekt-ohne-bg24.xml";
+
+  // Jede Datei wird geprüft, der höchste Endecode gilt
+  const zwei = run(["check", gut, schlecht]);
+  assert.equal(zwei.status, 1);
+  assert.match(zwei.stdout, /== fixtures\/bmf-schlussrechnung-valide-ubl\.xml\nErgebnis: kein Fehler gefunden, 0 Warnungen \(keine amtliche Annahme\)/);
+  assert.match(zwei.stdout, /== fixtures\/bmf-lv-pauschal-defekt-ohne-bg24\.xml\nErgebnis: 1 Fehler/);
+  assert.equal(run(["check", gut, warnung]).status, 0);
+  assert.equal(run(["check", gut, warnung, "--strict"]).status, 1);
+
+  const liste = run(["check", "--json", gut, "fixtures/gibt-es-nicht.xml", schlecht]);
+  assert.equal(liste.status, 2);
+  const daten = JSON.parse(liste.stdout);
+  assert.deepEqual(daten.map((d) => [d.datei, d.ok]), [[gut, true], ["fixtures/gibt-es-nicht.xml", undefined], [schlecht, false]]);
+  assert.match(daten[1].nichtGeprueft, /nicht gefunden/);
+
+  for (const [args, meldung] of [
+    [["check", gut, "--strikt"], /Schalter "--strikt" gibt es bei "check" nicht/],
+    [["check", gut, "--netto-cent", "100"], /Schalter "--netto-cent" gibt es bei "check" nicht/],
+    [["check-xmp", "fixtures/zugferd-valide-pdfa3.pdf", "--netto-cent", "12,50"], /--netto-cent braucht einen ganzen Betrag in Cent/],
+    [["pruefe", gut], /Unbekannter Befehl "pruefe"/],
+    [["check"], /Dateipfad fehlt/],
+    [["check", gut, "--strict=1"], /Schalter "--strict" nimmt keinen Wert\. Hilfe/],
+    [["check-xmp", "fixtures/zugferd-valide-pdfa3.pdf", "--xml"], /Schalter "--xml" braucht einen Wert\. Hilfe/],
+    [["check-xmp", "fixtures/zugferd-valide-pdfa3.pdf", "--netto-cent", "-5"], /Schalter "--netto-cent" braucht einen Wert, mit Minuszeichen so: --netto-cent=-500\. Hilfe/],
+    [["check", "fixtures"], /nicht gefunden/],
+  ]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, meldung);
+    assert.equal(r.stdout, "", args.join(" "));
+  }
+
+  const gross = path.join(sandboxDir, "gross.xml");
+  fs.writeFileSync(gross, Buffer.alloc(20 * 1024 * 1024 + 1, 0x20));
+  const zuGross = run(["check", gross]);
+  assert.equal(zuGross.status, 2);
+  assert.match(zuGross.stderr, /größer als 20 MB/);
+  fs.unlinkSync(gross);
+
+  // Kein lesbares XML: Das amtliche Programm lehnt es ab, also Fehler in der Datei und nicht falscher Aufruf
+  const kaputt = path.join(sandboxDir, "kaputt.xml");
+  fs.writeFileSync(kaputt, fs.readFileSync(path.join(ROOT_DIR, gut), "utf8").replace("<cbc:ID>", "<cbc:ID>& "));
+  const k = run(["check", kaputt]);
+  assert.equal(k.status, 1);
+  assert.match(k.stdout, /\[FEHLER\]/);
+
+  // Abgebrochener Export mit 0 Byte: auch das ist ein Fehler in der Datei, bei jedem Befehl
+  fs.writeFileSync(kaputt, "");
+  for (const befehl of ["check", "check-xmp", "check-storno", "parse-gaeb"]) {
+    const leer = run([befehl, kaputt]);
+    assert.equal(leer.status, 1, `${befehl}: ${leer.stderr}`);
+    assert.match(leer.stdout, /\[FEHLER\] DATEI_LEER/);
+  }
+  assert.equal(JSON.parse(run(["check", kaputt, "--json"]).stdout).befunde[0].code, "DATEI_LEER");
+  fs.unlinkSync(kaputt);
+
+  for (const args of [["--help"], ["help"], ["check", "--help"], ["check-xmp", "-h"]]) {
+    const hilfe = run(args);
+    assert.equal(hilfe.status, 0, args.join(" "));
+    assert.match(hilfe.stdout, /--strict[\s\S]*--zahlbetrag-cent[\s\S]*keine amtliche Annahme/);
+  }
+});
+
+test("Metadaten-Konsistenz (package.json, server.json, glama.json, Dockerfile, LICENSE)", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
   const srv = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "server.json"), "utf8"));
   const glama = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "glama.json"), "utf8"));
@@ -214,7 +296,7 @@ test("Metadaten-Konsistenz (package.json, server.json, glama.json, Dockerfile, L
   assert.ok(fs.existsSync(path.join(ROOT_DIR, "LICENSE")));
 });
 
-test("Repo-Hygiene: keine lokalen Pfade, keine Zugangsdaten, keine CRLF, Gedankenstriche oder Emojis", () => {
+test("Repo-Hygiene: keine lokalen Pfade, keine Zugangsdaten, keine CRLF, Gedankenstriche oder Emojis", async () => {
   const walk = (dir) => {
     const entries = [];
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {

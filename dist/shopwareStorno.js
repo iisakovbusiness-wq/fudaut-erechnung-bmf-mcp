@@ -1,10 +1,10 @@
 /**
- * Werkzeug 3: check_shopware_storno_math
+ * Browser-Prüfer 3: checkShopwareStornoMath
  * Prüft B2B-Gutschriften, Storno-/Korrekturrechnungen (381/384), Positionen und Nachlässe/Zuschläge
  * (BG-20/BG-21 sowie BG-27/BG-28) auf Vorzeichenfehler, fehlende Bezugsrechnungen, BR-27-Verstöße
  * und Brutto-zu-Netto-Rundungsdrift > 0,01 EUR (bekannte Shopware-6-Sonderfälle).
  */
-import { extractInvoiceModel } from "./invoiceModel.js";
+import { extractInvoiceModel, erwarteterZahlbetrag } from "./invoiceModel.js";
 import { CENT_FACTOR, centsAlsDeutsch, divScaled, mulScaled, prozentAufCent, scaledToCents, } from "./math.js";
 import { XmlParseError, parseXmlDocument } from "./xml.js";
 export function auditShopwareStornoInvoice(inv) {
@@ -31,21 +31,13 @@ export function auditShopwareStornoInvoice(inv) {
         inv.typcode === "384" ||
         inv.syntax === "UBL_CREDIT_NOTE" ||
         (inv.summen.bruttoSummeCent ?? 0) < 0;
+    // Eine Korrektur mit negativer Summe dreht jeden Betrag um, auch Nachlässe und Zuschläge.
+    const umgekehrt = (inv.summen.bruttoSummeCent ?? inv.summen.steuerbasisSummeCent ?? 0) < 0;
     // 1. Dokumenttyp & Vorzeichen-Kohärenz bei Gutschrift / Storno
-    if (inv.typcode === "380" && (inv.summen.bruttoSummeCent ?? 0) < 0) {
-        vorzeichenfehlerAnzahl++;
-        befunde.push({
-            stufe: "fehler",
-            code: "SHOPWARE_STORNO_FALSCHER_TYPCODE",
-            feld: "BT-3",
-            zeile: inv.typcodeZeile,
-            abweichungCent: 0,
-            meldung: `Storno mit negativem Bruttobetrag (${centsAlsDeutsch(inv.summen.bruttoSummeCent ?? 0, waehrung)}) wurde als Typcode 380 (Rechnung) statt 381 (Gutschrift) oder 384 (Rechnungskorrektur) exportiert.`,
-        });
-    }
+    // Eine Rechnung mit negativer Gesamtsumme kann eine zulässige Korrektur sein.
     if ((inv.typcode === "381" || inv.typcode === "384" || inv.syntax === "UBL_CREDIT_NOTE") && inv.vorherigeRechnungen.length === 0) {
         befunde.push({
-            stufe: "fehler",
+            stufe: "warnung",
             code: "SHOPWARE_STORNO_BEZUGSRECHNUNG_FEHLT",
             feld: "BT-25",
             zeile: inv.typcodeZeile,
@@ -53,23 +45,22 @@ export function auditShopwareStornoInvoice(inv) {
             meldung: `B2B-Gutschrift/Korrektur (Typcode ${inv.typcode ?? "381"}) verweist in BT-25 nicht auf die ursprüngliche Rechnungsnummer.`,
         });
     }
-    // Bei UBL CreditNote (381) oder CII 381 kehrt ein negativer Gesamtbetrag die Gutschrift in eine Forderung um!
+    // Bei UBL CreditNote (381) oder CII 381 kehrt ein negativer Gesamtbetrag die Gutschrift in eine Forderung um
     if ((inv.syntax === "UBL_CREDIT_NOTE" || inv.typcode === "381") &&
         (inv.summen.steuerbasisSummeCent ?? 0) < 0) {
-        vorzeichenfehlerAnzahl++;
         befunde.push({
-            stufe: "fehler",
+            stufe: "hinweis",
             code: "SHOPWARE_GUTSCHRIFT_VORZEICHEN_INVERTIERT",
             feld: "BT-109/BT-112",
             zeile: inv.summen.steuerbasisZeile,
-            abweichungCent: Math.abs(inv.summen.steuerbasisSummeCent ?? 0) * 2,
-            meldung: `Vorzeichenumkehr in Gutschrift (Typcode 381): Steuerbasis BT-109 ist negativ (${centsAlsDeutsch(inv.summen.steuerbasisSummeCent ?? 0, waehrung)}). In einer EN-16931-Gutschrift (381) müssen gutgeschriebene Beträge positiv ausgewiesen werden, sonst verbucht das Empfänger-ERP eine Nachbelastung.`,
+            abweichungCent: 0,
+            meldung: "Die Gutschrift hat einen negativen Gesamtbetrag. Prüfen Sie, ob diese Buchungsrichtung beabsichtigt ist.",
         });
     }
-    // 2. Positionspruefung (Einzelpreis BR-27, Doppel-Negation, BG-27/BG-28 und Rundungsdrift > 0,01 EUR)
+    // 2. Positionsprüfung (Einzelpreis BR-27, Doppel-Negation, BG-27/BG-28 und Rundungsdrift > 0,01 EUR)
     const positionenPruefung = [];
     for (const pos of inv.positionen) {
-        if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < 0n) {
+        if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
             vorzeichenfehlerAnzahl++;
             befunde.push({
                 stufe: "fehler",
@@ -80,7 +71,7 @@ export function auditShopwareStornoInvoice(inv) {
                 meldung: `Position "${pos.id}" exportiert einen negativen Netto-Einzelpreis (${pos.einzelpreisRaw}). EN 16931 Regel BR-27 verbietet negative Netto-Einzelpreise; Rabatte gehören in BG-20/BG-27, Gutschriften über Typcode 381.`,
             });
         }
-        if (pos.mengeScaled !== null && pos.mengeScaled < 0n && pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < 0n) {
+        if (pos.mengeScaled !== null && pos.mengeScaled < BigInt(0) && pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
             vorzeichenfehlerAnzahl++;
             befunde.push({
                 stufe: "fehler",
@@ -91,10 +82,9 @@ export function auditShopwareStornoInvoice(inv) {
                 meldung: `Position "${pos.id}" kombiniert negative Menge (${pos.mengeRaw}) mit negativem Einzelpreis (${pos.einzelpreisRaw}), wodurch das Vorzeichen kippt.`,
             });
         }
-        if (inv.syntax === "UBL_CREDIT_NOTE" && pos.mengeScaled !== null && pos.mengeScaled < 0n) {
-            vorzeichenfehlerAnzahl++;
+        if (inv.syntax === "UBL_CREDIT_NOTE" && pos.mengeScaled !== null && pos.mengeScaled < BigInt(0)) {
             befunde.push({
-                stufe: "fehler",
+                stufe: "hinweis",
                 code: "SHOPWARE_CREDITNOTE_MENGE_NEGATIV",
                 feld: `Position ${pos.id} BT-129`,
                 zeile: pos.zeile,
@@ -103,10 +93,10 @@ export function auditShopwareStornoInvoice(inv) {
             });
         }
         for (const la of pos.nachlaesse) {
-            if (la.betragCent < 0) {
+            if (la.betragCent < 0 && !umgekehrt) {
                 vorzeichenfehlerAnzahl++;
                 befunde.push({
-                    stufe: "fehler",
+                    stufe: "warnung",
                     code: "SHOPWARE_BG27_VORZEICHEN_INVERTIERT",
                     feld: `Position ${pos.id} BG-27`,
                     zeile: la.zeile,
@@ -116,10 +106,10 @@ export function auditShopwareStornoInvoice(inv) {
             }
         }
         for (const lc of pos.zuschlaege) {
-            if (lc.betragCent < 0) {
+            if (lc.betragCent < 0 && !umgekehrt) {
                 vorzeichenfehlerAnzahl++;
                 befunde.push({
-                    stufe: "fehler",
+                    stufe: "warnung",
                     code: "SHOPWARE_BG28_VORZEICHEN_INVERTIERT",
                     feld: `Position ${pos.id} BG-28`,
                     zeile: lc.zeile,
@@ -132,8 +122,8 @@ export function auditShopwareStornoInvoice(inv) {
         let abweichungCent = 0;
         if (pos.mengeScaled !== null && pos.einzelpreisNettoScaled !== null) {
             const roherZeilenpreis = divScaled(mulScaled(pos.mengeScaled, pos.einzelpreisNettoScaled), pos.basismengeScaled);
-            const nachlassScaled = pos.nachlaesse.reduce((a, n) => a + BigInt(n.betragCent) * CENT_FACTOR, 0n);
-            const zuschlagScaled = pos.zuschlaege.reduce((a, z) => a + BigInt(z.betragCent) * CENT_FACTOR, 0n);
+            const nachlassScaled = pos.nachlaesse.reduce((a, n) => a + BigInt(n.betragCent) * CENT_FACTOR, BigInt(0));
+            const zuschlagScaled = pos.zuschlaege.reduce((a, z) => a + BigInt(z.betragCent) * CENT_FACTOR, BigInt(0));
             berechnetNettoCent = scaledToCents(roherZeilenpreis - nachlassScaled + zuschlagScaled);
             if (pos.zeilenNettoCent !== null) {
                 abweichungCent = pos.zeilenNettoCent - berechnetNettoCent;
@@ -142,12 +132,12 @@ export function auditShopwareStornoInvoice(inv) {
                 if (absDiff > 1) {
                     rundungsfehlerAnzahl++;
                     befunde.push({
-                        stufe: "fehler",
+                        stufe: "warnung",
                         code: "SHOPWARE_POSITIONS_RUNDUNGSDRIFT",
                         feld: `Position ${pos.id} BT-131`,
                         zeile: pos.zeilenNettoZeile,
                         abweichungCent,
-                        meldung: `Position "${pos.id}": Ausgewiesener Positionsnettobetrag (${centsAlsDeutsch(pos.zeilenNettoCent, waehrung)}) weicht um ${centsAlsDeutsch(absDiff, waehrung)} (> 0,01 EUR) vom exakt berechneten Nettobetrag (${centsAlsDeutsch(berechnetNettoCent, waehrung)}) ab.`,
+                        meldung: `Position "${pos.id}": Ausgewiesener Positionsnettobetrag (${centsAlsDeutsch(pos.zeilenNettoCent, waehrung)}) weicht um ${centsAlsDeutsch(absDiff, waehrung)} (> 0,01\u00A0EUR) vom exakt berechneten Nettobetrag (${centsAlsDeutsch(berechnetNettoCent, waehrung)}) ab.`,
                     });
                 }
                 else if (absDiff === 1) {
@@ -157,7 +147,7 @@ export function auditShopwareStornoInvoice(inv) {
                         feld: `Position ${pos.id} BT-131`,
                         zeile: pos.zeilenNettoZeile,
                         abweichungCent,
-                        meldung: `Position "${pos.id}": Brutto-zu-Netto-Einzelpreisrundung von 0,01 EUR zwischen berechnetem Wert (${centsAlsDeutsch(berechnetNettoCent, waehrung)}) und BT-131 (${centsAlsDeutsch(pos.zeilenNettoCent, waehrung)}).`,
+                        meldung: `Position "${pos.id}": Brutto-zu-Netto-Einzelpreisrundung von 0,01\u00A0EUR zwischen berechnetem Wert (${centsAlsDeutsch(berechnetNettoCent, waehrung)}) und BT-131 (${centsAlsDeutsch(pos.zeilenNettoCent, waehrung)}).`,
                     });
                 }
             }
@@ -174,10 +164,10 @@ export function auditShopwareStornoInvoice(inv) {
     }
     // 3. Dokumentenebene Nachlässe (BG-20) und Zuschläge (BG-21)
     for (const dn of inv.dokumentNachlaesse) {
-        if (dn.betragCent < 0) {
+        if (dn.betragCent < 0 && !umgekehrt) {
             vorzeichenfehlerAnzahl++;
             befunde.push({
-                stufe: "fehler",
+                stufe: "warnung",
                 code: "SHOPWARE_BG20_VORZEICHEN_INVERTIERT",
                 feld: "BG-20",
                 zeile: dn.zeile,
@@ -202,21 +192,21 @@ export function auditShopwareStornoInvoice(inv) {
             if (diff > 1) {
                 rundungsfehlerAnzahl++;
                 befunde.push({
-                    stufe: "fehler",
+                    stufe: "warnung",
                     code: "SHOPWARE_BG20_PROZENT_RUNDUNGSDRIFT",
                     feld: "BG-20/BT-92",
                     zeile: dn.zeile,
                     abweichungCent: dn.betragCent - erwRabatt,
-                    meldung: `Nachlass BG-20 (${centsAlsDeutsch(dn.betragCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) vom Prozentwert auf Basis ${centsAlsDeutsch(dn.basisBetragCent, waehrung)} (${centsAlsDeutsch(erwRabatt, waehrung)}) ab.`,
+                    meldung: `Nachlass BG-20 (${centsAlsDeutsch(dn.betragCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) vom Prozentwert auf Basis ${centsAlsDeutsch(dn.basisBetragCent, waehrung)} (${centsAlsDeutsch(erwRabatt, waehrung)}) ab.`,
                 });
             }
         }
     }
     for (const dz of inv.dokumentZuschlaege) {
-        if (dz.betragCent < 0) {
+        if (dz.betragCent < 0 && !umgekehrt) {
             vorzeichenfehlerAnzahl++;
             befunde.push({
-                stufe: "fehler",
+                stufe: "warnung",
                 code: "SHOPWARE_BG21_VORZEICHEN_INVERTIERT",
                 feld: "BG-21",
                 zeile: dz.zeile,
@@ -236,10 +226,10 @@ export function auditShopwareStornoInvoice(inv) {
         }
     }
     const s = inv.summen;
-    if ((s.nachlaesseSummeCent ?? 0) < 0) {
+    if ((s.nachlaesseSummeCent ?? 0) < 0 && !umgekehrt) {
         vorzeichenfehlerAnzahl++;
         befunde.push({
-            stufe: "fehler",
+            stufe: "warnung",
             code: "SHOPWARE_BT107_NEGATIV",
             feld: "BT-107",
             zeile: s.nachlaesseZeile,
@@ -247,10 +237,10 @@ export function auditShopwareStornoInvoice(inv) {
             meldung: `Nachlasssumme BT-107 ist negativ (${centsAlsDeutsch(s.nachlaesseSummeCent ?? 0, waehrung)}).`,
         });
     }
-    if ((s.zuschlaegeSummeCent ?? 0) < 0) {
+    if ((s.zuschlaegeSummeCent ?? 0) < 0 && !umgekehrt) {
         vorzeichenfehlerAnzahl++;
         befunde.push({
-            stufe: "fehler",
+            stufe: "warnung",
             code: "SHOPWARE_BT108_NEGATIV",
             feld: "BT-108",
             zeile: s.zuschlaegeZeile,
@@ -301,7 +291,7 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-106",
                 zeile: s.positionenNettoZeile,
                 abweichungCent: s.positionenNettoSummeCent - bt106BerechnetCent,
-                meldung: `Positionsnettosumme BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) von der Summe der BT-131-Positionen (${centsAlsDeutsch(bt106BerechnetCent, waehrung)}) ab.`,
+                meldung: `Positionsnettosumme BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) von der Summe der BT-131-Positionen (${centsAlsDeutsch(bt106BerechnetCent, waehrung)}) ab.`,
             });
         }
         else {
@@ -311,7 +301,7 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-106",
                 zeile: s.positionenNettoZeile,
                 abweichungCent: s.positionenNettoSummeCent - bt106BerechnetCent,
-                meldung: `BT-106 weicht um 0,01 EUR von der Summe der Positionsnettobeträge ab.`,
+                meldung: "BT-106 weicht um 0,01\u00A0EUR von der Summe der Positionsnettobeträge ab.",
             });
         }
     }
@@ -327,7 +317,7 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-109",
                 zeile: s.steuerbasisZeile,
                 abweichungCent: s.steuerbasisSummeCent - bt109BerechnetCent,
-                meldung: `Steuerbasis BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) von BT-106 minus Nachlässe plus Zuschläge (${centsAlsDeutsch(bt109BerechnetCent, waehrung)}) ab.`,
+                meldung: `Steuerbasis BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) von BT-106 minus Nachlässe plus Zuschläge (${centsAlsDeutsch(bt109BerechnetCent, waehrung)}) ab.`,
             });
         }
         else {
@@ -337,11 +327,10 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-109",
                 zeile: s.steuerbasisZeile,
                 abweichungCent: s.steuerbasisSummeCent - bt109BerechnetCent,
-                meldung: `Steuerbasis BT-109 weicht um 0,01 EUR vom berechneten Nettobetrag ab.`,
+                meldung: "Steuerbasis BT-109 weicht um 0,01\u00A0EUR vom berechneten Nettobetrag ab.",
             });
         }
     }
-    // Umsatzsteuer je Steuersatz prüfen
     let bt110BerechnetCent = 0;
     for (const st of inv.steuerAufschluesselung) {
         if (st.basisCent !== null && st.satzScaled !== null) {
@@ -353,12 +342,12 @@ export function auditShopwareStornoInvoice(inv) {
                 if (diff > 1) {
                     rundungsfehlerAnzahl++;
                     befunde.push({
-                        stufe: "fehler",
+                        stufe: diff >= 100 ? "fehler" : "warnung",
                         code: "SHOPWARE_STEUER_RUNDUNGSDRIFT",
                         feld: "BT-117",
                         zeile: st.zeile,
                         abweichungCent: st.steuerCent - erwSteuer,
-                        meldung: `Umsatzsteuer BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) vom rechnerischen Steuerwert (${centsAlsDeutsch(erwSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (typische Shopware-Bruttopreis-Summenrundung).`,
+                        meldung: `Umsatzsteuer BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) vom rechnerischen Steuerwert (${centsAlsDeutsch(erwSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (typische Shopware-Bruttopreis-Summenrundung).`,
                     });
                 }
                 else if (diff === 1) {
@@ -368,7 +357,7 @@ export function auditShopwareStornoInvoice(inv) {
                         feld: "BT-117",
                         zeile: st.zeile,
                         abweichungCent: st.steuerCent - erwSteuer,
-                        meldung: `Umsatzsteuer BT-117 weicht um 0,01 EUR vom rechnerischen Netto-Steuerbetrag ab.`,
+                        meldung: "Umsatzsteuer BT-117 weicht um 0,01\u00A0EUR vom rechnerischen Netto-Steuerbetrag ab.",
                     });
                 }
             }
@@ -402,7 +391,7 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-112",
                 zeile: s.bruttoZeile,
                 abweichungCent: s.bruttoSummeCent - erwBrutto,
-                meldung: `Bruttobetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) von Netto plus Steuer (${centsAlsDeutsch(erwBrutto, waehrung)}) ab.`,
+                meldung: `Bruttobetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) von Netto plus Steuer (${centsAlsDeutsch(erwBrutto, waehrung)}) ab.`,
             });
         }
         else if (diff === 1) {
@@ -412,23 +401,28 @@ export function auditShopwareStornoInvoice(inv) {
                 feld: "BT-112",
                 zeile: s.bruttoZeile,
                 abweichungCent: s.bruttoSummeCent - erwBrutto,
-                meldung: `Bruttobetrag BT-112 weicht um 0,01 EUR von Netto plus Steuer ab.`,
+                meldung: "Bruttobetrag BT-112 weicht um 0,01\u00A0EUR von Netto plus Steuer ab.",
             });
         }
     }
-    if (s.bruttoSummeCent !== null && s.zahlbetragCent !== null) {
-        const erwZahl = s.bruttoSummeCent - (s.vorausbezahltCent ?? 0) + (s.rundungsbetragCent ?? 0);
+    for (const z of s.fremd?.fehler ?? [])
+        befunde.push({
+            stufe: "fehler", code: "XR_DEX09_ANGABEN", feld: "BG-DEX-09", zeile: z, abweichungCent: 0,
+            meldung: "Prüfen Sie Betrag, Währung und Angaben zur Fremdforderung.",
+        });
+    const erwZahl = erwarteterZahlbetrag(s);
+    if (erwZahl !== null && s.zahlbetragCent !== null) {
         const diff = Math.abs(s.zahlbetragCent - erwZahl);
         merkeDrift(diff);
         if (diff > 1) {
             rundungsfehlerAnzahl++;
             befunde.push({
                 stufe: "fehler",
-                code: "SHOPWARE_ZAHLBETRAG_DRIFT",
+                code: s.fremd ? "XR_DEX09_ZAHLBETRAG" : "SHOPWARE_ZAHLBETRAG_DRIFT",
                 feld: "BT-115",
                 zeile: s.zahlbetragZeile,
                 abweichungCent: s.zahlbetragCent - erwZahl,
-                meldung: `Zahlbetrag BT-115 (${centsAlsDeutsch(s.zahlbetragCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01 EUR) vom erwarteten Zahlbetrag (${centsAlsDeutsch(erwZahl, waehrung)}) ab.`,
+                meldung: `Zahlbetrag BT-115 (${centsAlsDeutsch(s.zahlbetragCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) vom erwarteten Zahlbetrag (${centsAlsDeutsch(erwZahl, waehrung)}) ab.`,
             });
         }
     }
@@ -465,7 +459,7 @@ export function auditShopwareStornoInvoice(inv) {
 }
 export function checkShopwareStornoMath(xml) {
     if (!xml || !xml.trim()) {
-        throw new Error("Kein XML-Inhalt für check_shopware_storno_math übergeben.");
+        throw new Error("Kein XML-Inhalt für checkShopwareStornoMath übergeben.");
     }
     try {
         const root = parseXmlDocument(xml);
