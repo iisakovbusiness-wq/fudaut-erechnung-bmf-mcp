@@ -1,3 +1,13 @@
+/**
+ * Kleine Pfadsprache für die Regeltabelle in pflichtangaben.ts, bewusst nah an XPath:
+ *   A/B/C          Kinder nach Namen, der Namensraum spielt keine Rolle
+ *   //A/B          A in beliebiger Tiefe
+ *   A/@x           Attribut
+ *   .[B=X]         der Ausgangspunkt selbst, wenn die Bedingung gilt
+ *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen
+ *   A | B          beide Wege
+ */
+import { ohneRand } from "./xml.js";
 function zerlege(text, trenner) {
     const teile = [""];
     let tiefe = 0;
@@ -47,12 +57,12 @@ function folge(start, w) {
     for (const s of w) {
         if (s.name.startsWith("@")) {
             const name = s.name.slice(1);
-            return stand.flatMap((k) => (k.attrs[name] === undefined ? [] : [{ knoten: k, wert: k.attrs[name].trim(), roh: k.attrs[name], attribut: true }]));
+            return stand.flatMap((k) => (k.attrs[name] === undefined ? [] : [{ knoten: k, wert: ohneRand(k.attrs[name]), roh: k.attrs[name], attribut: true }]));
         }
         stand = stand.flatMap((k) => (s.name === "." ? [k] : s.tief ? nachfahren(k, s.name) : k.children.filter((c) => c.localName === s.name)))
             .filter((k) => s.bedingungen.every((b) => erfuellt(k, b)));
     }
-    return stand.map((knoten) => ({ knoten, wert: knoten.text.trim(), roh: knoten.roh ?? knoten.text }));
+    return stand.map((knoten) => ({ knoten, wert: knoten.text, roh: knoten.roh ?? knoten.text }));
 }
 /** Ein Treffer zählt als belegt, wenn er Text oder Unterelemente trägt. Ein leeres Element ist keine Angabe. */
 export function belegt(t) {

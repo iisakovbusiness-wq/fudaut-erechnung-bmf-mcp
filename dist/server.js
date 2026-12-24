@@ -19,10 +19,11 @@ import { checkBmf2026Erechnung } from "./bmf2026.js";
 import { checkZugferdPdfa3Xmp } from "./pdfa3Xmp.js";
 import { checkShopwareStornoMath } from "./shopwareStorno.js";
 import { parseGaebXml } from "./gaebParser.js";
+import { regelVon } from "./fehlercode-links.js";
 import { centsAlsDeutsch } from "./math.js";
 import { xmlText } from "./pdfContainer.js";
 export const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export const SERVER_VERSION = "2.0.0";
+export const SERVER_VERSION = "2.1.0";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 /** Kopfzeile eines Berichts: Zahl der Fehler und Warnungen, mit Zusatz, wenn kein Fehler gefunden wurde. */
 function ergebnisZeile(r, ohneFehler = "") {
@@ -68,16 +69,24 @@ export function sichereDateiImOrdner(basisReal, pfadEingabe) {
         bytes: fs.readFileSync(echt),
     };
 }
+/** Eine Zeile je Befund. Die amtliche Regelnummer steht dahinter, wenn die Meldung sie nicht schon nennt. */
+function befundZeile(b) {
+    const regel = regelVon(b);
+    return `[${b.stufe.toUpperCase()}] ${b.code} (${b.feld}, Zeile ${b.zeile}): ${b.meldung}${regel && !b.meldung.includes(regel) ? ` [${regel}]` : ""}`;
+}
+/** Schlusszeile mit dem Verzeichnis der Regeln, wenn ein Fehler auf einer amtlichen Regel beruht. */
+export function verzeichnisHinweis(befunde) {
+    return befunde.some((b) => b.stufe === "fehler" && regelVon(b))
+        ? "Fehler nachschlagen, Meldung in die Suche kopieren: https://www.fudaut.com/de/e-rechnung-check/fehlercodes"
+        : "";
+}
 export function formatiereBmfBericht(r) {
     const kopf = [
         ergebnisZeile(r, " (keine amtliche Annahme)"),
         `Format: ${r.syntax ?? "unbekannt"} (${r.quelleTyp}), Typcode BT-3: ${r.typcode ?? "?"}, Positionen: ${r.positionenAnzahl}, Anhänge BG-24: ${r.anhaengeAnzahl}`,
         `Summen: Netto BT-109 = ${r.summen.bt109SteuerbasisCent !== null ? centsAlsDeutsch(r.summen.bt109SteuerbasisCent, r.waehrung) : "?"}, Brutto BT-112 = ${r.summen.bt112BruttoCent !== null ? centsAlsDeutsch(r.summen.bt112BruttoCent, r.waehrung) : "?"}, Vorausgezahlt BT-113 = ${centsAlsDeutsch(r.summen.bt113VorausbezahltCent, r.waehrung)}, Zahlbetrag BT-115 = ${r.summen.zahlbetragDeutsch ?? "?"}`,
     ];
-    if (r.befunde.length > 0) {
-        kopf.push(...r.befunde.map((b) => `[${b.stufe.toUpperCase()}] ${b.code} (${b.feld}, Zeile ${b.zeile}): ${b.meldung}`));
-    }
-    return kopf.join("\n");
+    return [...kopf, ...r.befunde.map(befundZeile)].join("\n");
 }
 /** Ergebnis ohne den Rohtext der Rechnung: Den braucht nur, wer die Prüfungen im selben Programm verkettet. */
 export function xmpErgebnis(r) {
@@ -195,7 +204,7 @@ export function createErechnungMcpServer(customRootDir) {
             }
             schreibeProtokoll("check_bmf_2026_erechnung", logQuelle, `${result.fehlerAnzahl} Fehler, ${result.warnungAnzahl} Warnungen`);
             return {
-                content: [{ type: "text", text: formatiereBmfBericht(result) }],
+                content: [{ type: "text", text: [formatiereBmfBericht(result), verzeichnisHinweis(result.befunde)].filter(Boolean).join("\n") }],
                 structuredContent: result,
             };
         }

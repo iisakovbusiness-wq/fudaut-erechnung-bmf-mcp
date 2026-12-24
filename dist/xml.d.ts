@@ -28,6 +28,8 @@ export declare class XmlParseError extends Error {
     constructor(code: string, message: string, line: number);
 }
 export declare const MAX_XML_BYTES: number;
+/** Ohne Leerraum am Rand, so wie XML ihn kennt: Leerzeichen, Tabulator, Zeilenumbruch. trim() nähme auch das geschützte Leerzeichen weg, das zum Wert gehört. */
+export declare function ohneRand(text: string): string;
 /** Löst Zeichenverweise auf. Ein „&“, das keiner ist, macht die Datei ungültig; stehen lassen hieße, sie für lesbar zu erklären. */
 export declare function decodeXmlEntities(input: string, line?: number): string;
 /**

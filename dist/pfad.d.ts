@@ -7,7 +7,7 @@
  *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen
  *   A | B          beide Wege
  */
-import type { XmlNode } from "./xml.js";
+import { type XmlNode } from "./xml.js";
 /** wert ist ohne Leerraum am Rand, roh genau so, wie es in der Datei steht. */
 export interface Treffer {
     knoten: XmlNode;

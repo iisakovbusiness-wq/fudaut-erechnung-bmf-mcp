@@ -5,4 +5,6 @@ export declare const UBL_ATTRIBUTE: Readonly<Record<string, string>>;
 export declare const CII_AUFBAU: Readonly<Record<string, string>>;
 export declare const CII_TYP: Readonly<Record<string, string>>;
 export declare const CII_ATTRIBUTE: Readonly<Record<string, string>>;
+export declare const CII_FEST: Readonly<Record<string, string>>;
+export declare const CII_VERBOTEN: Readonly<Record<string, string>>;
 export declare const CODES: Readonly<Record<string, string>>;

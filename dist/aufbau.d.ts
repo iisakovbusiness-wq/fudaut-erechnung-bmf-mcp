@@ -1,4 +1,4 @@
-import type { XmlNode } from "./xml.js";
+import { type XmlNode } from "./xml.js";
 /** Ein Befund am XML-Baum. `fehlt` nennt das vermisste Kind, damit dieselbe Lücke nicht zweimal gemeldet wird. */
 export interface Fundstelle {
     stufe: Stufe;

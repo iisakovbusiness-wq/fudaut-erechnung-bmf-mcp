@@ -68,23 +68,28 @@ for w in (ram, rsm):
     for ct in w.findall(X + "complexType"):
         ctyp[ct.get("name")] = [(e.get("name"), menge(e), lokal(e.get("type"))) for e in ct.find(X + "sequence").findall(X + "element")]
 cq = lies("resources/cii/16b/xsd/CrossIndustryInvoice_QualifiedDataType_100pD16B.xsd"); cu = lies("resources/cii/16b/xsd/CrossIndustryInvoice_UnqualifiedDataType_100pD16B.xsd")
-cbas, cattr = {}, {}
+cbas, cattr, cfest = {}, {}, {}
 for w in (cq, cu):
     for ct in w.findall(X + "complexType"):
+        fest = "|".join(f'{a.get("name")}={a.get("fixed")}' for a in ct.iter(X + "attribute") if a.get("fixed"))
+        if fest: cfest[ct.get("name")] = fest
         r = ct.find(f"{X}simpleContent/{X}extension")
         if r is not None: cbas[ct.get("name")] = r.get("base")
         else: cbas[ct.get("name")] = "WAHL:" + "|".join(e.get("name") for e in ct.iter(X + "element"))
         cattr[ct.get("name")] = "" if cbas[ct.get("name")].startswith("WAHL:") else attribute(ct)
 # Unterelemente, die das Schema kennt und bindende Regeln (CII-DT-016 bis 030, 068 bis 096) in jeder E-Rechnung verbieten
 XSL = "{http://www.w3.org/1999/XSL/Transform}"; SVRL = "{http://purl.oclc.org/dsdl/svrl}"
-STELLEN = {"//ram:BillingSpecifiedPeriod": "SpecifiedPeriodType", "//ram:PostalTradeAddress": "TradeAddressType", "//ram:*[ends-with(name(), 'ReferencedDocument')]": "ReferencedDocumentType"}
-verboten = set()
+# Den Zeitraum gibt es auch an anderer Stelle, dort gilt das Verbot nicht: BillingSpecifiedPeriod bekommt einen eigenen Typ.
+ctyp["BillingPeriodType"] = ctyp["SpecifiedPeriodType"]
+for t in ctyp: ctyp[t] = [(n, q, "BillingPeriodType" if n == "BillingSpecifiedPeriod" else ty) for n, q, ty in ctyp[t]]
+STELLEN = {"//ram:BillingSpecifiedPeriod": "BillingPeriodType", "//ram:PostalTradeAddress": "TradeAddressType", "//ram:*[ends-with(name(), 'ReferencedDocument')]": "ReferencedDocumentType"}
+verboten = {}
 for t in regeldatei("EN16931-CII-validation.xsl").iter(XSL + "template"):
     typ = STELLEN.get(" ".join((t.get("match") or "").split()))
     for fa in t.iter(SVRL + "failed-assert") if typ else ():
         eigenschaften = {a.get("name"): "".join(a.itertext()).strip() for a in fa.iter(XSL + "attribute")}
         m = re.fullmatch(r"not\s*\(\s*ram:(\w+)\s*\)", eigenschaften.get("test", ""))
-        if m and (fa.get("flag") or eigenschaften.get("flag")) == "fatal": verboten.add((typ, m[1]))
+        if m and (fa.get("flag") or eigenschaften.get("flag")) == "fatal": verboten[(typ, m[1])] = fa.get("id") or eigenschaften["id"]
 for typ in {t for t, _ in verboten}: ctyp[typ] = [k for k in ctyp[typ] if (typ, k[0]) not in verboten]
 print("CII verboten", len(verboten), sorted(n for _, n in verboten))
 cerr, offen = [], ["CrossIndustryInvoiceType"]
@@ -152,13 +157,18 @@ jename = {}
 for t in cerr:
     for n, q, ty in ctyp[t]:
         if ty not in ctyp: jename.setdefault(n, set()).add(cattr[ty])
+jefest = {}
+for t in cerr:
+    for n, q, ty in ctyp[t]: jefest.setdefault(n, set()).add(cfest.get(ty, ""))
+festwerte = {}
+for n, w in sorted({(n if len(jefest[n]) == 1 else f"{t.removesuffix('Type')}.{n}", cfest[ty]) for t in cerr for n, q, ty in ctyp[t] if ty in cfest}): festwerte.setdefault(w, []).append(n)
 cattribut = attributliste({(n if len(jename[n]) == 1 else f"{t.removesuffix('Type')}.{n}", cattr[ty]) for t in cerr for n, q, ty in ctyp[t] if ty not in ctyp})
 ohne = sorted({n for n in namen if not grundattribute.get(einfach[n]) and n not in sum((arten[k] for k in "btz"), [])})
 if ohne: raise SystemExit("UBL-Felder ohne Attribute, die weder Datum noch Zeit noch Kennzeichen sind: " + " ".join(ohne))
 z = ["// Erzeugt mit scripts/erechnung/daten-erzeugen.py, nicht von Hand ändern.",
      f"// Quelle: KoSIT-Prüfkonfiguration XRechnung 3.0.2 vom {STAND} mit den Schemadateien UBL 2.1 (OASIS) und CII D16B (UN/CEFACT)",
      "// sowie den Codelisten der Regeln BR-CL-*. Zeichen hinter einem Namen: ! genau einmal, ? höchstens einmal, + mindestens einmal, * beliebig oft;",
-     "// / vor einem Namen: Gruppe mit Unterelementen. ATTRIBUTE: erlaubte Attribute je Element, Textfelder erlauben nur languageID und languageLocaleID.", ""]
+     "// / vor einem Namen: Gruppe mit Unterelementen. ATTRIBUTE: erlaubte Attribute je Element, Textfelder erlauben nur languageID und languageLocaleID. CII_FEST: Attributwerte, die das Schema vorgibt. CII_VERBOTEN: Elemente, die das Schema kennt, eine amtliche Regel aber verbietet.", ""]
 def obj(name, d): z.append(f"export const {name}: Readonly<Record<string, string>> = {{"); z.extend(f'  "{k}": "{v}",' for k, v in d.items()); z.append("};"); z.append("")
 obj("UBL_AUFBAU", {t.removesuffix("Type"): kette(typen[t]) for t in erreicht})
 obj("UBL_TYP", {k: v.removesuffix("Type") for k, v in alias})
@@ -167,6 +177,8 @@ obj("UBL_ATTRIBUTE", uattr)
 obj("CII_AUFBAU", {t.removesuffix("Type"): kette([(("/" if ty in ctyp else "") + n, q) for n, q, ty in ctyp[t]]) for t in cerr})
 obj("CII_TYP", {k: v for k, v in (eind | mehr).items() if v != k and v != "s"})
 obj("CII_ATTRIBUTE", cattribut)
+obj("CII_FEST", {w: " ".join(namen) for w, namen in festwerte.items()})
+obj("CII_VERBOTEN", {f"{typ.removesuffix('Type')}.{name}": regel for (typ, name), regel in sorted(verboten.items(), key=lambda x: x[1])})
 obj("CODES", {k: " ".join(v) for k, v in listen.items()} | {"mime": " ".join(mime)})
 open(AUS, "w", encoding="utf-8", newline="\n").write("\n".join(z))
 import gzip, os

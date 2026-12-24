@@ -224,6 +224,22 @@ test("CLI-Modus: mehrere Dateien, falsche Aufrufe und zu große Dateien", async 
   assert.equal(zwei.status, 1);
   assert.match(zwei.stdout, /== fixtures\/bmf-schlussrechnung-valide-ubl\.xml\nErgebnis: kein Fehler gefunden, 0 Warnungen \(keine amtliche Annahme\)/);
   assert.match(zwei.stdout, /== fixtures\/bmf-lv-pauschal-defekt-ohne-bg24\.xml\nErgebnis: 1 Fehler/);
+
+  // Amtliche Regelnummer an der Meldung und genau ein Verweis am Ende, aber nur, wenn ein Fehler auf einer amtlichen Regel beruht
+  const verweis = /Fehler nachschlagen, Meldung in die Suche kopieren: https:\/\/www\.fudaut\.com\/de\/e-rechnung-check\/fehlercodes\n/g;
+  const summe = path.join(sandboxDir, "summe.xml"), text = fs.readFileSync(path.join(ROOT_DIR, gut), "utf8");
+  const falsch = text.replace(/(<cbc:TaxExclusiveAmount[^>]*>)[^<]+/, "$11.00");
+  assert.notEqual(falsch, text);
+  fs.writeFileSync(summe, text.replace("<cbc:ID>", "<cbc:Unbekannt/><cbc:ID>"));
+  assert.match(run(["check", summe]).stdout, /\[FEHLER\] AUFBAU_UNBEKANNT .* \[cvc-complex-type\]\n/, "Meldung ohne Regelnummer bekommt sie angehängt");
+  fs.writeFileSync(summe, falsch);
+  const nachschlagen = run(["check", summe, gut, summe]);
+  assert.equal(nachschlagen.status, 1);
+  assert.match(nachschlagen.stdout, /\[FEHLER\] EN16931_BR_CO_13_BT109_ARITHMETIK .*\(BR-CO-13\)\.\n/);
+  assert.equal(nachschlagen.stdout.match(verweis).length, 1);
+  assert.ok(nachschlagen.stdout.endsWith("/fehlercodes\n"));
+  for (const args of [[gut], [warnung], ["fixtures/jtl-wawi-86919-defekt-pdfa3.pdf"], ["--json", summe]]) assert.equal(run(["check", ...args]).stdout.match(verweis), null, args.join(" "));
+  fs.unlinkSync(summe);
   assert.equal(run(["check", gut, warnung]).status, 0);
   assert.equal(run(["check", gut, warnung, "--strict"]).status, 1);
 

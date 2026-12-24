@@ -170,7 +170,8 @@ export function checkAnlagenEinbettung(input) {
                 }
                 if (!rawMime) {
                     befunde.push({
-                        stufe: "fehler",
+                        // Wie beim Dateinamen: In CII nimmt das amtliche Programm die Anlage auch ohne das Attribut an, in UBL nicht (UBL-DT-06).
+                        stufe: input.invoice?.syntax === "CII" ? "warnung" : "fehler",
                         code: "EN16931_BT125_MIMECODE_FEHLT",
                         feld: "BT-125 (@mimeCode)",
                         zeile: a.zeile,

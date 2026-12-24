@@ -300,7 +300,7 @@ async function leseObjekte(pdfBytes: Uint8Array, latin1: string, warnungen: stri
 export function xmlText(bytes: Uint8Array, streng = false): string {
   const [a, b] = bytes;
   const breit = (a === 0xff && b === 0xfe) || (a === 0x3c && b === 0) ? "utf-16le" : (a === 0xfe && b === 0xff) || (a === 0 && b === 0x3c) ? "utf-16be" : null;
-  const kopf = /^[^<]{0,3}<\?xml[^>]{0,200}?encoding\s*=\s*["']([\w.:-]{1,40})["']/.exec(bytesToLatin1(bytes.subarray(0, 300)))?.[1];
+  const kopf = /^[^<]{0,3}<\?xml[^>]{0,200}?encoding\s*=\s*["']([^"'<>]{1,60})["']/.exec(bytesToLatin1(bytes.subarray(0, 300)))?.[1];
   const kodierung = breit ?? (a === 0xef ? "utf-8" : kopf ?? "utf-8");
   let decoder = utf8Decoder;
   try {

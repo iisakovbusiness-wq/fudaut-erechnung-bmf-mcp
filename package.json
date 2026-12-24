@@ -1,6 +1,6 @@
 {
   "name": "fudaut-erechnung-bmf-mcp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "mcpName": "io.github.iisakovbusiness-wq/fudaut-erechnung-bmf-mcp",
   "description": "Checks German e-invoices (XRechnung, ZUGFeRD, EN 16931) on your own computer, tested against verdicts of the official KoSIT validator. Command line and MCP server. Also reads ZUGFeRD metadata, Shopware credit notes and GAEB files.",
   "license": "MIT",

@@ -13,7 +13,7 @@ import { checkZugferdPdfa3Xmp } from "./pdfa3Xmp.js";
 import { checkShopwareStornoMath } from "./shopwareStorno.js";
 import { xmlText } from "./pdfContainer.js";
 import { parseGaebXml } from "./gaebParser.js";
-import { SERVER_NAME, SERVER_VERSION, formatiereBmfBericht, formatiereGaebBericht, formatiereStornoBericht, formatiereXmpBericht, startStdioServer, xmpErgebnis, } from "./server.js";
+import { SERVER_NAME, SERVER_VERSION, formatiereBmfBericht, formatiereGaebBericht, formatiereStornoBericht, formatiereXmpBericht, startStdioServer, verzeichnisHinweis, xmpErgebnis, } from "./server.js";
 const HILFE = `${SERVER_NAME} v${SERVER_VERSION}
 Prüft E-Rechnungen (XRechnung, ZUGFeRD, EN 16931), ZUGFeRD-Metadaten im PDF und Shopware-Gutschriften, liest GAEB. Alles lokal.
 
@@ -90,7 +90,7 @@ async function pruefe(art, datei, aufruf) {
     const istPdf = bytes.subarray(0, 5).toString("latin1") === "%PDF-" || /\.pdf$/i.test(datei);
     if (art === "check") {
         const r = await checkBmf2026Erechnung(istPdf ? { pdfBytes: bytes } : { xml: bytes });
-        return { ...r, daten: r, text: formatiereBmfBericht(r) };
+        return { ...r, daten: r, text: formatiereBmfBericht(r), schluss: verzeichnisHinweis(r.befunde) };
     }
     if (art === "xmp") {
         const r = await checkZugferdPdfa3Xmp({
@@ -151,7 +151,7 @@ export async function runCli(argv) {
     }
     if (dateien.length === 0)
         return falsch(`Dateipfad fehlt für "${befehl}".`);
-    let ende = 0;
+    let ende = 0, schluss = "";
     const liste = [];
     for (const datei of dateien) {
         try {
@@ -162,6 +162,7 @@ export async function runCli(argv) {
                 liste.push(dateien.length > 1 ? { datei, ...r.daten } : r.daten);
             else
                 process.stdout.write(`${dateien.length > 1 ? `== ${datei}\n` : ""}${r.text}\n`);
+            schluss ||= r.schluss ?? "";
         }
         catch (err) {
             ende = 2;
@@ -170,6 +171,8 @@ export async function runCli(argv) {
                 liste.push({ datei, nichtGeprueft: err.message });
         }
     }
+    if (schluss && !aufruf.json)
+        process.stdout.write(`${schluss}\n`);
     if (aufruf.json && liste.length > 0)
         process.stdout.write(`${JSON.stringify(dateien.length > 1 ? liste : liste[0], null, 2)}\n`);
     return ende;

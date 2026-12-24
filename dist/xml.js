@@ -23,6 +23,15 @@ const TAGNAME = new RegExp(`${NAME}(?=\\s|$)`, "uy");
 const ATTRIBUT = new RegExp(`\\s+(${NAME})\\s*=\\s*(?:"([^"<]*)"|'([^'<]*)')`, "uy");
 const VERBOTENES_ZEICHEN = new RegExp("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\uFFFE\\uFFFF]");
 const utf8Encoder = new TextEncoder();
+/** Ohne Leerraum am Rand, so wie XML ihn kennt: Leerzeichen, Tabulator, Zeilenumbruch. trim() nähme auch das geschützte Leerzeichen weg, das zum Wert gehört. */
+export function ohneRand(text) {
+    let von = 0, bis = text.length;
+    while (von < bis && " \t\n\r".includes(text[von]))
+        von++;
+    while (bis > von && " \t\n\r".includes(text[bis - 1]))
+        bis--;
+    return text.slice(von, bis);
+}
 function countNewlines(str, start, end) {
     let n = 0;
     for (let i = start; i < end; i++) {
@@ -156,7 +165,7 @@ export function parseXmlDocument(rawInput) {
                 throw new XmlParseError("XML_TAG_WIDERSPRUCH", `Tag <${top.node.name}> (Zeile ${top.node.line}) wurde mit </${closeName}> (Zeile ${line}) geschlossen.`, line);
             }
             const text = top.textParts.join("");
-            top.node.text = text.trim();
+            top.node.text = ohneRand(text);
             if (top.node.text && top.node.text !== text)
                 top.node.roh = text;
             line += countNewlines(xml, pos, gt + 1);

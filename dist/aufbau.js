@@ -3,7 +3,8 @@
  * Elemente und Attribute, falsche Namensräume, falsche Reihenfolge, zu viele Wiederholungen und Grunddatentypen.
  * Die Tabellen in amtliche-daten.ts sind aus den Schemadateien der KoSIT-Prüfkonfiguration erzeugt.
  */
-import { CII_ATTRIBUTE, CII_AUFBAU, CII_TYP, UBL_ART, UBL_ATTRIBUTE, UBL_AUFBAU, UBL_TYP } from "./amtliche-daten.js";
+import { CII_ATTRIBUTE, CII_AUFBAU, CII_FEST, CII_TYP, CII_VERBOTEN, UBL_ART, UBL_ATTRIBUTE, UBL_AUFBAU, UBL_TYP } from "./amtliche-daten.js";
+import { ohneRand } from "./xml.js";
 const UBL = "urn:oasis:names:specification:ubl:schema:xsd:";
 const CII = "urn:un:unece:uncefact:data:standard:";
 const XSI = "http://www.w3.org/2001/XMLSchema-instance";
@@ -19,19 +20,17 @@ const ERLAUBTE_ATTRIBUTE = { UBL: attributliste(UBL_ATTRIBUTE), CII: attributlis
 const TEXTATTRIBUTE = ["languageID", "languageLocaleID"];
 const UBL_ARTEN = new Map(Object.entries(UBL_ART).filter(([art]) => art !== "betrag").flatMap(([art, namen]) => namen.split(" ").map((n) => [n, art])));
 const UBL_BETRAEGE = new Set((UBL_ART.betrag ?? "").split(" "));
-/** In CII gesperrte Attribute (CII-DT-001 bis 014, 031 bis 036, 101 bis 104): Namensende des Elements, Ausnahme, Attribute. */
+/** In CII gesperrte Attribute: Namensende des Elements, dazu je Attribut die amtliche Regel. Es gilt die erste passende Zeile. */
 const GESPERRTE_ATTRIBUTE = [
-    { an: /^(?!TaxTotal).*Amount$/, attribute: ["currencyID", "currencyCodeListVersionID"], regel: "CII-DT-031/032" },
-    { an: /Quantity$/, attribute: ["unitCodeListID", "unitCodeListAgencyID", "unitCodeListAgencyName"], regel: "CII-DT-034 bis 036" },
-    { an: /ID$/, attribute: ["schemeName", "schemeAgencyName", "schemeDataURI", "schemeURI"], regel: "CII-DT-101 bis 104" },
-    { an: /^(?:GuidelineSpecifiedDocumentContextParameter\/ID|ExchangedDocument\/ID|.*\/LineID|SpecifiedTradeProduct\/SellerAssignedID)$/, attribute: ["schemeID", "schemeAgencyID", "schemeVersionID"], regel: "CII-DT-001 bis 007" },
-    { an: /TypeCode$/, attribute: ["name", "listURI"], regel: "CII-DT-008/009" },
+    { an: /^(?:GuidelineSpecifiedDocumentContextParameter\/ID|ExchangedDocument\/ID|AssociatedDocumentLineDocument\/LineID|SpecifiedTradeProduct\/SellerAssignedID)$/,
+        attribute: { schemeName: "CII-DT-001", schemeAgencyName: "CII-DT-002", schemeDataURI: "CII-DT-003", schemeURI: "CII-DT-004", schemeID: "CII-DT-005", schemeAgencyID: "CII-DT-006", schemeVersionID: "CII-DT-007" } },
+    { an: /^(?!TaxTotal).*Amount$/, attribute: { currencyID: "CII-DT-031", currencyCodeListVersionID: "CII-DT-032" } },
+    { an: /Quantity$/, attribute: { unitCodeListID: "CII-DT-034", unitCodeListAgencyID: "CII-DT-035", unitCodeListAgencyName: "CII-DT-036" } },
+    { an: /ID$/, attribute: { schemeName: "CII-DT-101", schemeAgencyName: "CII-DT-102", schemeDataURI: "CII-DT-103", schemeURI: "CII-DT-104" } },
+    { an: /^TypeCode$/, attribute: { name: "CII-DT-008", listURI: "CII-DT-009" } },
 ];
-/** Codelisten, deren Name laut CII-Schema feststeht: Elternelement und Element, Liste, Herausgeber. */
-const FESTE_LISTEN = [
-    [/(?:Exchanged|Referenced)Document\/TypeCode$/, "1001", "6"], [/Tax\/TypeCode$/, "5153", "6"], [/Tax\/CategoryCode$/, "5305", "6"], [/Tax\/DueDateTypeCode$/, "2475", "6"],
-    [/PaymentMeans\/TypeCode$/, "4461", "6"], [/\/(?:Invoice|Tax|Payment)CurrencyCode$/, "ISO 4217 3A", "5"],
-];
+/** Attributwerte, die das CII-Schema vorgibt, zum Beispiel Name und Herausgeber der Codeliste: Weglassen ist erlaubt, etwas anderes nicht. */
+const VORGEGEBEN = new Map(Object.entries(CII_FEST).flatMap(([werte, namen]) => namen.split(" ").map((n) => [n, werte.split("|").map((w) => w.split("="))])));
 const listen = new Map();
 function kinderliste(aufbau, typ) {
     const text = Object.hasOwn(aufbau, typ) ? aufbau[typ] : undefined;
@@ -50,7 +49,7 @@ export function gueltigerTag(wert) {
 }
 /** Tag aus einem CII-Datum im Format 102 (JJJJMMTT) oder einem UBL-Datum, sonst null. */
 export function tagAus(knoten) {
-    const wert = (knoten?.children.find((k) => k.localName === "DateTimeString") ?? knoten)?.text.trim() ?? "";
+    const wert = (knoten?.children.find((k) => k.localName === "DateTimeString") ?? knoten)?.text ?? "";
     const tag = /^\d{8}$/.test(wert) ? `${wert.slice(0, 4)}-${wert.slice(4, 6)}-${wert.slice(6)}` : wert.slice(0, 10);
     return gueltigerTag(tag) ? tag : null;
 }
@@ -82,15 +81,14 @@ export function pruefeAufbau(root, streng, leereVerboten) {
         const fremd = k.attrList.find((a) => a.name !== "xmlns" && a.prefix !== "xmlns" && (a.ns === XSI ? a.localName === "nil" : a.ns !== "" || !erlaubt.includes(a.localName)));
         if (fremd)
             melde("AUFBAU_ATTRIBUT", k, eltern, k.localName, `<${k.name}> darf das Attribut ${fremd.name} nicht tragen.`);
-        else if (!ubl)
-            for (const { an, attribute, regel } of GESPERRTE_ATTRIBUTE) {
-                const zuviel = an.test(an.source.includes("\\/") ? `${eltern}/${k.localName}` : k.localName) ? attribute.find((a) => k.attrs[a] !== undefined) : undefined;
-                if (zuviel)
-                    melde("AUFBAU_ATTRIBUT", k, eltern, k.localName, `<${k.name}> darf das Attribut ${zuviel} nicht tragen (${regel}).`);
-            }
+        else if (!ubl) {
+            const gesperrt = GESPERRTE_ATTRIBUTE.find(({ an }) => an.test(an.source.includes("\\/") ? `${eltern}/${k.localName}` : k.localName))?.attribute ?? {}, zuviel = Object.keys(gesperrt).find((a) => k.attrs[a] !== undefined);
+            if (zuviel)
+                melde("AUFBAU_ATTRIBUT", k, eltern, k.localName, `<${k.name}> darf das Attribut ${zuviel} nicht tragen (${gesperrt[zuviel]}).`);
+        }
     };
     const pruefeWert = (k, eltern, art) => {
-        const wert = k.text.trim();
+        const wert = k.text;
         if (k.children.length === 0 && !wert) {
             // Ausnahmen der amtlichen Regel: leere Bestellnummer in UBL, leere Liefergruppe in CII.
             if ((k.localName === "ID" && eltern.localName === "OrderReference") || k.localName === "ApplicableHeaderTradeDelivery")
@@ -100,7 +98,7 @@ export function pruefeAufbau(root, streng, leereVerboten) {
             return;
         }
         if (k.children.length && !art?.startsWith("#")) {
-            melde("AUFBAU_FORMAT", k, eltern.localName, k.localName, `<${k.name}> nimmt nur einen Wert auf, keine weiteren Elemente.`);
+            melde("AUFBAU_INHALT", k, eltern.localName, k.localName, `<${k.name}> nimmt nur einen Wert auf, keine weiteren Elemente.`);
             return;
         }
         const erwartet = formatfehler(art, wert);
@@ -108,38 +106,39 @@ export function pruefeAufbau(root, streng, leereVerboten) {
             melde("AUFBAU_FORMAT", k, eltern.localName, k.localName, `<${k.name}> verlangt ${erwartet}.`);
         else if (art === "t" && leereVerboten && wert.length > 10)
             melde("AUFBAU_FORMAT", k, eltern.localName, k.localName, `<${k.name}> nennt eine Zeitzone. XRechnung empfiehlt nur das Datum, JJJJ-MM-TT (BR-TMP-6).`, { stufe: "warnung" });
-        if (ubl && UBL_BETRAEGE.has(k.localName) && !k.attrs.currencyID?.trim())
+        // Ein leeres Attribut meldet die Codeliste der Währungen.
+        if (ubl && UBL_BETRAEGE.has(k.localName) && k.attrs.currencyID === undefined)
             melde("AUFBAU_WAEHRUNG", k, eltern.localName, k.localName, `Beim Betrag <${k.name}> fehlt die Währung (Attribut currencyID).`);
         if (!ubl)
             pruefeCii(k, eltern, art);
     };
-    /** Codelisten sind in CII fest zugeordnet, Datum und Kennzeichen stehen in einem eigenen Unterelement. */
+    /** Datum und Kennzeichen stehen in CII in einem eigenen Unterelement. */
     const pruefeCii = (k, eltern, art) => {
-        const fest = FESTE_LISTEN.find(([an]) => an.test(`${eltern.localName}/${k.localName}`));
-        if (fest && ((k.attrs.listID ?? fest[1]) !== fest[1] || (k.attrs.listAgencyID ?? fest[2]) !== fest[2]))
-            melde("AUFBAU_ATTRIBUT", k, eltern.localName, k.localName, `<${k.name}> nennt eine andere Codeliste, als das Schema vorgibt (${fest[1]}).`);
         if (!art?.startsWith("#"))
             return;
         const erlaubt = art.includes("DateTimeString") ? "DateTimeString" : art.includes("Indicator") ? "Indicator" : "DateString";
         const [wert, zweiter] = k.children;
         if (!wert || zweiter || k.text || wert.localName !== erlaubt || wert.ns !== `${CII}${art === "#DateTimeString" ? "Qualified" : "Unqualified"}DataType:100`) {
-            melde("AUFBAU_FORMAT", k, eltern.localName, k.localName, `<${k.name}> verlangt genau ein Unterelement ${erlaubt}.`);
+            melde("AUFBAU_INHALT", k, eltern.localName, k.localName, `<${k.name}> verlangt genau ein Unterelement ${erlaubt}.`);
             return;
         }
         pruefeAttribute(wert, k.localName, erlaubt === "Indicator" ? [] : ["format"]);
         if (erlaubt === "Indicator") {
-            if (formatfehler("b", wert.text.trim()))
+            if (formatfehler("b", wert.text))
                 melde("AUFBAU_FORMAT", wert, k.localName, wert.localName, `<${wert.name}> verlangt true oder false.`);
         }
         else if (wert.attrs.format !== "102" || !tagAus(wert)) {
             // Das amtliche Programm prüft bei format="102" nur die Schreibweise (CII-DT-097), der 31.02. fällt ihm nicht auf. Ohne format="102" scheitern
             // nur Rechnungsdatum und Zeiträume (BR-03, BR-29, BR-30), Steuerzeitpunkt und Datum der Vorrechnung prüft es gar nicht.
-            const geschrieben = /^\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(wert.text.trim());
+            const geschrieben = /^\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(wert.text);
             const noetig = wert.attrs.format === "102" ? !geschrieben : k.localName === "IssueDateTime" || (/^(?:Start|End)DateTime$/.test(k.localName) && eltern.children.length > 1);
-            const stufe = leereVerboten && !wert.text.trim() ? "fehler" : /^(?:TaxPointDate|FormattedIssueDateTime)$/.test(k.localName) ? "warnung" : noetig ? "fehler" : "warnung";
-            melde("AUFBAU_FORMAT", wert, k.localName, wert.localName, geschrieben && wert.attrs.format === "102" ? `Den Tag „${wert.text.trim()}“ in <${wert.name}> gibt es im Kalender nicht.` : `<${wert.name}> verlangt ein Datum als JJJJMMTT mit format="102".`, { stufe });
+            const stufe = leereVerboten && !wert.text ? "fehler" : /^(?:TaxPointDate|FormattedIssueDateTime)$/.test(k.localName) ? "warnung" : noetig ? "fehler" : "warnung";
+            const nurLeer = !wert.text && /^(?:TaxPointDate|FormattedIssueDateTime)$/.test(k.localName);
+            const regel = stufe === "warnung" ? "" : ` (${nurLeer ? "PEPPOL-EN16931-R008" : wert.attrs.format === "102" ? "CII-DT-097" : k.localName === "IssueDateTime" ? "BR-03" : inPosition ? "BR-30" : "BR-29"})`;
+            melde("AUFBAU_FORMAT", wert, k.localName, wert.localName, geschrieben && wert.attrs.format === "102" ? `Den Tag „${wert.text}“ in <${wert.name}> gibt es im Kalender nicht.` : `<${wert.name}> verlangt ein Datum als JJJJMMTT mit format="102"${regel}.`, { stufe });
         }
     };
+    let inPosition = false;
     const gehe = (knoten, typ) => {
         const liste = kinderliste(aufbau, typ);
         if (!liste)
@@ -148,14 +147,14 @@ export function pruefeAufbau(root, streng, leereVerboten) {
         let stand = 0;
         let reihenfolgeGemeldet = false;
         if (knoten.text)
-            melde("AUFBAU_FORMAT", knoten, knoten.localName, knoten.children[0]?.localName ?? "", `In <${knoten.name}> steht Text zwischen den Feldern: „${knoten.text.slice(0, 40)}“. Er gehört in keines davon.`);
+            melde("AUFBAU_INHALT", knoten, knoten.localName, knoten.children[0]?.localName ?? "", `In <${knoten.name}> steht Text zwischen den Feldern: „${knoten.text.slice(0, 40)}“. Er gehört in keines davon.`);
         for (const k of knoten.children) {
             const stelle = liste.findIndex((e) => e.name === k.localName && k.ns === namensraum(knoten, e, ubl)), kind = liste[stelle];
             if (!kind) {
-                const bekannt = liste.some((e) => e.name === k.localName);
+                const bekannt = liste.some((e) => e.name === k.localName), verbot = ubl || k.ns !== namensraum(knoten, { gruppe: false, name: k.localName, menge: "" }, false) ? undefined : CII_VERBOTEN[`${typ}.${k.localName}`];
                 if (streng || bekannt)
                     melde("AUFBAU_UNBEKANNT", k, knoten.localName, k.localName, bekannt
-                        ? `<${k.name}> steht im falschen Namensraum, das Präfix passt nicht zum Schema.` : `<${k.name}> ist in <${knoten.name}> nicht vorgesehen.`);
+                        ? `<${k.name}> steht im falschen Namensraum, das Präfix passt nicht zum Schema.` : `<${k.name}> ist in <${knoten.name}> nicht vorgesehen${verbot ? ` (${verbot})` : ""}.`);
                 continue;
             }
             if (stelle < stand && streng && !reihenfolgeGemeldet) {
@@ -169,9 +168,17 @@ export function pruefeAufbau(root, streng, leereVerboten) {
             const eigen = Object.hasOwn(typen, k.localName) ? typen[k.localName] : undefined, art = kind.gruppe ? undefined : ubl ? UBL_ARTEN.get(k.localName) : eigen;
             if (streng)
                 pruefeAttribute(k, knoten.localName, kind.gruppe || /^(?:[btz]$|#)/.test(art ?? "") ? [] : ERLAUBTE_ATTRIBUTE[syntax].get(k.localName) ?? ERLAUBTE_ATTRIBUTE[syntax].get(`${typ}.${k.localName}`) ?? TEXTATTRIBUTE);
+            const anders = ubl ? undefined : (VORGEGEBEN.get(k.localName) ?? VORGEGEBEN.get(`${typ}.${k.localName}`))?.find(([a, soll]) => k.attrs[a] !== undefined && ohneRand(k.attrs[a]) !== soll);
+            if (anders)
+                melde("AUFBAU_ATTRIBUT", k, knoten.localName, k.localName, `<${k.name}> nennt im Attribut ${anders[0]} „${k.attrs[anders[0]].slice(0, 40)}“. Das Schema lässt dort nur „${anders[1]}“ zu, das Attribut kann auch entfallen.`);
             const vorher = funde.length;
+            const position = k.localName === "IncludedSupplyChainTradeLineItem";
+            if (position)
+                inPosition = true;
             if (kind.gruppe && Object.hasOwn(aufbau, eigen ?? k.localName))
                 gehe(k, eigen ?? k.localName);
+            if (position)
+                inPosition = false;
             if (!kind.gruppe || (!k.children.length && funde.length === vorher))
                 pruefeWert(k, knoten, art);
         }
@@ -187,6 +194,9 @@ export function pruefeAufbau(root, streng, leereVerboten) {
         melde("AUFBAU_UNBEKANNT", root, root.localName, root.localName, `<${root.name}> steht nicht im Namensraum des Standards. Prüfprogramme erkennen die Datei deshalb nicht als Rechnung.`, { feld: root.localName });
     if (streng)
         pruefeAttribute(root, root.localName, []);
+    const typangabe = root.attrList.find((a) => a.ns === XSI && a.localName === "type");
+    if (typangabe && ohneRand(typangabe.value) !== `${root.prefix && `${root.prefix}:`}${root.localName}Type`)
+        melde("AUFBAU_DATENTYP", root, root.localName, root.localName, `<${root.name}> nennt mit ${typangabe.name} einen Datentyp, den das Schema nicht kennt: „${typangabe.value.slice(0, 40)}“.`, { feld: root.localName });
     gehe(root, root.localName);
     return funde;
 }

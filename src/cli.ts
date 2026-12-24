@@ -22,6 +22,7 @@ import {
   formatiereStornoBericht,
   formatiereXmpBericht,
   startStdioServer,
+  verzeichnisHinweis,
   xmpErgebnis,
 } from "./server.js";
 
@@ -76,6 +77,8 @@ interface Ergebnis {
   warnungAnzahl: number;
   daten: unknown;
   text: string;
+  /** Einmal am Ende der Ausgabe, auch bei mehreren Dateien. */
+  schluss?: string;
 }
 
 function lies(datei: string): Buffer {
@@ -115,7 +118,7 @@ async function pruefe(art: (typeof BEFEHLE)[keyof typeof BEFEHLE], datei: string
   const istPdf = bytes.subarray(0, 5).toString("latin1") === "%PDF-" || /\.pdf$/i.test(datei);
   if (art === "check") {
     const r = await checkBmf2026Erechnung(istPdf ? { pdfBytes: bytes } : { xml: bytes });
-    return { ...r, daten: r, text: formatiereBmfBericht(r) };
+    return { ...r, daten: r, text: formatiereBmfBericht(r), schluss: verzeichnisHinweis(r.befunde) };
   }
   if (art === "xmp") {
     const r = await checkZugferdPdfa3Xmp({
@@ -177,7 +180,7 @@ export async function runCli(argv: string[]): Promise<number> {
   }
   if (dateien.length === 0) return falsch(`Dateipfad fehlt für "${befehl}".`);
 
-  let ende = 0;
+  let ende = 0, schluss = "";
   const liste: unknown[] = [];
   for (const datei of dateien) {
     try {
@@ -185,12 +188,14 @@ export async function runCli(argv: string[]): Promise<number> {
       if (!r.ok || (streng && r.warnungAnzahl > 0)) ende = Math.max(ende, 1);
       if (aufruf.json) liste.push(dateien.length > 1 ? { datei, ...(r.daten as object) } : r.daten);
       else process.stdout.write(`${dateien.length > 1 ? `== ${datei}\n` : ""}${r.text}\n`);
+      schluss ||= r.schluss ?? "";
     } catch (err) {
       ende = 2;
       process.stderr.write(`Fehler: ${(err as Error).message}\n`);
       if (aufruf.json && dateien.length > 1) liste.push({ datei, nichtGeprueft: (err as Error).message });
     }
   }
+  if (schluss && !aufruf.json) process.stdout.write(`${schluss}\n`);
   if (aufruf.json && liste.length > 0) process.stdout.write(`${JSON.stringify(dateien.length > 1 ? liste : liste[0], null, 2)}\n`);
   return ende;
 }

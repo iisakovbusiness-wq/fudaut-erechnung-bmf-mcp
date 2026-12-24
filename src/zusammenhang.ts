@@ -8,7 +8,7 @@ import { pruefeLeerraum } from "./leerraum.js";
 import { parseXmlScaled } from "./math.js";
 import { erster, hat, suche, type Treffer } from "./pfad.js";
 import { ABRECHNUNG, CP, C_STEUER, C_VERKAEUFER, C_ZAHLUNG, EINMAL, INFOBETRAEGE, UP, U_STEUER, U_VERKAEUFER, VERTRAG, up } from "./pflicht-regeln.js";
-import type { XmlNode } from "./xml.js";
+import { ohneRand, type XmlNode } from "./xml.js";
 
 interface Rechnung { root: XmlNode; ubl: boolean; xr: boolean; profil: string; waehrung: string | null; steuerwaehrung: string | null; melde: Melder }
 
@@ -37,10 +37,12 @@ export function pruefeZusammenhang(root: XmlNode, ubl: boolean, xr: boolean, str
 }
 
 function pruefeKennungen({ root, ubl, xr, profil, melde }: Rechnung): void {
-  // BT-24: Kennung einer Fassung der Norm
-  const fassung = /xrechnung_(\d+)\.(\d+)/i.exec(profil);
+  // BT-24: Kennung einer Fassung der Norm. Das amtliche Programm vergleicht sie Zeichen für Zeichen.
+  const fassung = /xrechnung_(\d+)\.(\d+)/i.exec(profil), gemeint = [...SZENARIEN].sort((a, b) => b.length - a.length).find((s) => profil.toLowerCase().startsWith(s.toLowerCase()));
   if (profil && !/^urn:(?:cen\.eu:en16931:2017(?:#|$)|factur-x\.eu:|zugferd\.de:)/i.test(profil))
     melde("EN16931_BT24_UNBEKANNT", "BT-24", root, `Die Kennung „${profil.slice(0, 60)}“ nennt keine Fassung der EN 16931. Prüfprogramme können die Rechnung nicht zuordnen.`);
+  else if (gemeint && !SZENARIEN.has(profil) && (profil.length === gemeint.length || !/^#(?:compliant|conformant)#/i.test(profil.slice(gemeint.length))))
+    melde("EN16931_BT24_UNBEKANNT", "BT-24", root, `Die Kennung „${profil.slice(0, 160)}“ ist falsch geschrieben. Richtig ist „${gemeint}“, das amtliche Prüfprogramm vergleicht Zeichen für Zeichen.`);
   else if (fassung && Number(fassung[1]) < 3)
     melde("XR_VERALTET", "BT-24", root, `Die Rechnung nennt XRechnung ${fassung[1]}.${fassung[2]}. Aktuell ist XRechnung 3.0, die amtliche Prüfung kennt ältere Fassungen nicht mehr.`, "warnung");
   // Das amtliche Programm prüft nur die Fassungen, für die es ein Szenario hat; alles andere (Peppol, ZUGFeRD BASIC und EXTENDED) lehnt es ungelesen ab.
@@ -63,10 +65,10 @@ function pruefeKennungen({ root, ubl, xr, profil, melde }: Rechnung): void {
   // Ein Zahlungsempfänger steht nur in der Rechnung, wenn er nicht der Verkäufer ist (BR-17, UBL-SR-19 bis 21)
   const gleich = (a: string, b: string) => suche(root, a).some((x) => x.wert && suche(root, b).some((y) => y.wert === x.wert));
   const empfaenger = suche(root, ubl ? "PayeeParty" : `${ABRECHNUNG}/PayeeTradeParty`)[0];
-  if (empfaenger && (ubl
-    ? gleich("PayeeParty/PartyName/Name", `${U_VERKAEUFER}/PartyName/Name | ${U_VERKAEUFER}/PartyLegalEntity/RegistrationName`) || gleich("PayeeParty/PartyIdentification/ID", `${U_VERKAEUFER}/PartyIdentification/ID`)
-    : ["Name", "ID", "SpecifiedLegalOrganization/ID"].some((n) => gleich(`${ABRECHNUNG}/PayeeTradeParty/${n}`, `${C_VERKAEUFER}/${n}`))))
-    melde("EN16931_EMPFAENGER_GLEICH", "BG-10", empfaenger.knoten, "Der Zahlungsempfänger ist der Verkäufer selbst. Die Angabe gehört nur in die Rechnung, wenn jemand anderes das Geld bekommt (BR-17).");
+  const selbst = !empfaenger ? undefined : !ubl ? (["Name", "ID", "SpecifiedLegalOrganization/ID"].some((n) => gleich(`${ABRECHNUNG}/PayeeTradeParty/${n}`, `${C_VERKAEUFER}/${n}`)) ? "BR-17" : undefined)
+    : gleich("PayeeParty/PartyName/Name", `${U_VERKAEUFER}/PartyName/Name`) || gleich("PayeeParty/PartyIdentification/ID", `${U_VERKAEUFER}/PartyIdentification/ID`) ? "BR-17"
+      : gleich("PayeeParty/PartyName/Name", `${U_VERKAEUFER}/PartyLegalEntity/RegistrationName`) ? "UBL-SR-19" : undefined;
+  if (empfaenger && selbst) melde("EN16931_EMPFAENGER_GLEICH", "BG-10", empfaenger.knoten, `Der Zahlungsempfänger ist der Verkäufer selbst. Die Angabe gehört nur in die Rechnung, wenn jemand anderes das Geld bekommt (${selbst}).`);
 }
 
 function pruefeEinmal({ root, ubl, xr, melde }: Rechnung): void {
@@ -83,7 +85,7 @@ function pruefeEinmal({ root, ubl, xr, melde }: Rechnung): void {
 
   // Angaben, die sich wiederholen dürfen, dann aber überall gleich lauten müssen
   const einheitlich: readonly (readonly [string, string, string, string, string])[] = ubl ? [
-    ["EN16931_ZAHLARTEN", "BT-81", "PaymentMeans/PaymentMeansCode", "Zahlungsart", "UBL-SR-47"], ["EN16931_ZAHLARTEN", "BT-83", "//PaymentID", "Verwendungszweck", "UBL-SR-44"],
+    ["EN16931_ZAHLARTEN", "BT-81", "//PaymentMeansCode", "Zahlungsart", "UBL-SR-47"], ["EN16931_ZAHLARTEN", "BT-83", "//PaymentID", "Verwendungszweck", "UBL-SR-44"],
   ] : [
     ["EN16931_ZAHLARTEN", "BT-81", `${C_ZAHLUNG}/TypeCode`, "Zahlungsart", "CII-SR-467"], ["EN16931_ZAHLARTEN", "BT-82", `${C_ZAHLUNG}/Information`, "Beschreibung der Zahlungsart", "CII-SR-468"], ["EN16931_ZAHLARTEN", "BT-8", "//ApplicableTradeTax/DueDateTypeCode", "Zeitpunkt der Steuerentstehung", "CII-SR-462"],
   ];
@@ -99,12 +101,20 @@ function pruefeEinmal({ root, ubl, xr, melde }: Rechnung): void {
 /** Gesamtbeträge der Umsatzsteuer in Rechnungs- und Steuerwährung (BR-53, BR-CO-15, PEPPOL-EN16931-R005, R053 bis R055) */
 function pruefeSteuersummen({ root, ubl, xr, waehrung, steuerwaehrung, melde }: Rechnung): void {
   const summen = suche(root, ubl ? "TaxTotal/TaxAmount" : `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation/TaxTotalAmount`);
-  const erste = summen[0], in_ = (w: string | null) => summen.filter((t) => (t.knoten.attrs.currencyID ?? "").trim() === w);
+  const erste = summen[0], in_ = (w: string | null) => summen.filter((t) => ohneRand(t.knoten.attrs.currencyID ?? "") === w);
   if (steuerwaehrung && erste && !in_(steuerwaehrung).length) melde("EN16931_BR53", "BT-111", erste.knoten, `Als Steuerwährung ist ${steuerwaehrung.slice(0, 3)} angegeben, der Steuerbetrag in dieser Währung fehlt (BR-53).`);
   // Ohne Steuer darf der Gesamtbetrag entfallen (BT-110 ist im Standard freigestellt).
   const mitSteuer = suche(root, ubl ? `${U_STEUER}/TaxAmount` : `${C_STEUER}/CalculatedAmount`).some((s) => (zahl(s.wert) ?? 0) !== 0);
-  if (waehrung && !erste && mitSteuer) melde("EN16931_BT110", "BT-110", root, "Der Gesamtbetrag der Umsatzsteuer fehlt (BR-CO-15).");
+  if (waehrung && !erste && mitSteuer && hat(root, ubl ? "TaxTotal" : `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation`)) melde("EN16931_BT110", "BT-110", root, "Der Gesamtbetrag der Umsatzsteuer fehlt (BR-CO-15).");
   else if (waehrung && erste && !in_(waehrung).length) melde("EN16931_BT110", "BT-110", erste.knoten, `Der Gesamtbetrag der Umsatzsteuer fehlt in der Rechnungswährung ${waehrung.slice(0, 3)} (BR-CO-15).`);
+  // Zweimal in der Rechnungswährung: Für die XRechnung melden das die Regeln R053 und R054 darunter. In CII rechnet BR-CO-15 nicht nach, wenn Brutto gleich Netto ist.
+  const doppelt = xr || !waehrung ? undefined : in_(waehrung)[1];
+  if (doppelt) {
+    const [netto, brutto] = ["TaxBasisTotalAmount", "GrandTotalAmount"].map((n) => zahl(erster(root, `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation/${n}`)));
+    melde("EN16931_NUR_EINMAL", "BT-110", doppelt.knoten, "Der Gesamtbetrag der Umsatzsteuer darf in der Rechnungswährung nur einmal vorkommen (BR-CO-15).", !ubl && netto === brutto ? "warnung" : "fehler");
+  }
+  if (!ubl) for (const { knoten } of summen) if (knoten.attrs.currencyID === undefined)
+    melde("AUFBAU_WAEHRUNG", "BT-110", knoten, `Beim Betrag <${knoten.name}> fehlt die Währung (Attribut currencyID).`, "warnung");
   if (!xr) return;
 
   if (steuerwaehrung && steuerwaehrung === waehrung) melde("XR_R005", "BT-6", root, `Eine Steuerwährung gehört nur in die Rechnung, wenn sie von der Rechnungswährung ${steuerwaehrung.slice(0, 3)} abweicht (PEPPOL-EN16931-R005).`);
@@ -117,7 +127,7 @@ function pruefeSteuersummen({ root, ubl, xr, waehrung, steuerwaehrung, melde }: 
   } else if (waehrung) {
     const eigene = in_(waehrung).length;
     if (eigene > 1) melde("XR_R053", "BT-110", root, "Der Steuerbetrag in der Rechnungswährung darf nur einmal vorkommen (PEPPOL-EN16931-R053).");
-    if (summen.length - eigene !== (steuerwaehrung ? 1 : 0)) melde("XR_R054", "BT-111", root, "Ein zweiter Steuerbetrag gehört genau dann in die Rechnung, wenn eine eigene Steuerwährung (BT-6) angegeben ist (PEPPOL-EN16931-R054).");
+    if (summen.filter((t) => t.knoten.attrs.currencyID !== undefined).length - eigene !== (steuerwaehrung ? 1 : 0)) melde("XR_R054", "BT-111", root, "Ein zweiter Steuerbetrag gehört genau dann in die Rechnung, wenn eine eigene Steuerwährung (BT-6) angegeben ist (PEPPOL-EN16931-R054).");
   }
 }
 
@@ -130,7 +140,8 @@ function pruefeZeitraeume({ root, ubl, xr, melde }: Rechnung): void {
   for (const { knoten } of suche(root, ubl ? up("InvoicePeriod") : `${CP}/SpecifiedLineTradeSettlement/BillingSpecifiedPeriod`)) {
     const [a, b] = zeitraum(knoten);
     if (a && b && b < a) melde("EN16931_BR30", "BT-134/BT-135", knoten, "Der Zeitraum einer Position endet vor seinem Beginn (BR-30).");
-    else if (xr && ((a && von && a < von) || (b && bis && b > bis))) melde("XR_R110", "BG-26", knoten, "Der Zeitraum einer Position liegt außerhalb des Abrechnungszeitraums (PEPPOL-EN16931-R110/R111).");
+    else if (xr) for (const [falsch, was, nr] of [[a && von && a < von, "beginnt vor dem", "R110"], [b && bis && b > bis, "endet nach dem", "R111"]] as const)
+      if (falsch) melde("XR_R110", "BG-26", knoten, `Der Zeitraum einer Position ${was} Abrechnungszeitraum (PEPPOL-EN16931-${nr}).`);
   }
   const tag = suche(root, ubl ? "TaxPointDate" : "//TaxPointDate")[0];
   if (tag && hat(root, ubl ? "InvoicePeriod/DescriptionCode" : "//DueDateTypeCode")) melde("EN16931_BR_CO03", "BT-7/BT-8", tag.knoten, "Der Zeitpunkt der Steuerentstehung steht als Datum und als Code in der Rechnung, erlaubt ist nur eins von beiden (BR-CO-03).");
@@ -155,20 +166,50 @@ function pruefePreise({ root, ubl, xr, melde }: Rechnung): void {
   }
 }
 
+/** Beträge der Summengruppe und die amtliche Regel, die ihre Nachkommastellen begrenzt */
+const SUMMENREGEL: Readonly<Record<string, string>> = {
+  LineExtensionAmount: "09", LineTotalAmount: "09", AllowanceTotalAmount: "10", ChargeTotalAmount: "11", TaxExclusiveAmount: "12", TaxBasisTotalAmount: "12", TaxInclusiveAmount: "14",
+  GrandTotalAmount: "14", PrepaidAmount: "16", TotalPrepaidAmount: "16", PayableRoundingAmount: "17", RoundingAmount: "17", PayableAmount: "18", DuePayableAmount: "18" };
+
+/** Die amtliche Regel hängt vom Feld ab: BR-DEC-01 bis BR-DEC-28. Für alle übrigen Beträge gilt in UBL die Sammelregel UBL-DT-01. */
+function nachkommaregel(k: XmlNode, eltern: XmlNode, position: boolean, { ubl, steuerwaehrung }: Rechnung): string | undefined {
+  const feld = k.localName, dec = (nr: string | undefined) => (nr ? `BR-DEC-${nr}` : undefined);
+  const nummer = (): string | undefined => {
+    switch (eltern.localName) {
+      case "LegalMonetaryTotal": case "SpecifiedTradeSettlementHeaderMonetarySummation":
+        if (feld !== "TaxTotalAmount") return dec(SUMMENREGEL[feld]);
+        if (steuerwaehrung && ohneRand(k.attrs.currencyID ?? "") === steuerwaehrung) return dec("15");
+        // Steht der Betrag auch in der Steuerwährung da, begnügt sich BR-DEC-13 mit diesem. Dann fällt erst auf, dass die Summe nicht stimmt.
+        return eltern.children.filter((n) => n.localName === feld).length > 1 ? "BR-CO-14" : dec("13");
+      case "InvoiceLine": case "CreditNoteLine": case "SpecifiedTradeSettlementLineMonetarySummation":
+        return /^Line(?:Extension|Total)Amount$/.test(feld) ? dec("23") : undefined;
+      case "TaxSubtotal": case "ApplicableTradeTax":
+        return position ? undefined : dec(/^(?:Taxable|Basis)Amount$/.test(feld) ? "19" : /^(?:Tax|Calculated)Amount$/.test(feld) ? "20" : undefined);
+      case "AllowanceCharge": case "SpecifiedTradeAllowanceCharge": {
+        const zuschlag = /^(?:true|1)$/.test(erster(eltern, ubl ? "ChargeIndicator" : "ChargeIndicator/Indicator") ?? ""), grundbetrag = /^Bas(?:e|is)Amount$/.test(feld);
+        return dec((position ? ["24", "25", "27", "28"] : ["01", "02", "05", "06"])[(zuschlag ? 2 : 0) + (grundbetrag ? 1 : 0)]);
+      }
+      default: return undefined;
+    }
+  };
+  return nummer() ?? (ubl ? "UBL-DT-01" : undefined);
+}
+
 /** Beträge haben höchstens zwei Nachkommastellen, nur Preise dürfen mehr (BR-DEC-01 bis BR-DEC-28, UBL-DT-01, BR-DEX-13). */
-function pruefeNachkommastellen({ root, melde }: Rechnung): void {
-  const gehe = (k: XmlNode) => {
+function pruefeNachkommastellen(r: Rechnung): void {
+  const { root, melde } = r;
+  const gehe = (k: XmlNode, eltern: XmlNode, position: boolean) => {
     if (["Price", "GrossPriceProductTradePrice", "NetPriceProductTradePrice"].includes(k.localName)) return;
     if (k.localName.endsWith("Amount") && !INFOBETRAEGE.has(k.localName)) {
-      const nachkomma = (text: string) => text.split(".").slice(1).join(".");
+      const nachkomma = (text: string) => text.split(".").slice(1).join("."), nummer = nachkommaregel(k, eltern, position, r), regel = nummer ? ` (${nummer})` : "";
       // Beim Steuergesamtbetrag in CII vergleicht die amtliche Regel den Wert. Sonst zählt sie Zeichen, auch Leerraum hinter der Zahl.
       const stellen = k.localName === "TaxTotalAmount" ? nachkomma(k.text).replace(/0+$/, "") : nachkomma(k.text);
-      if (stellen.length > 2) melde("EN16931_NACHKOMMASTELLEN", k.localName, k, `${k.localName} hat mehr als zwei Nachkommastellen: ${k.text.slice(0, 20)} (BR-DEC).`);
-      else if (k.localName !== "TaxTotalAmount" && nachkomma(k.roh ?? "").length > 2) melde("EN16931_NACHKOMMASTELLEN", k.localName, k, `Hinter dem Betrag ${k.text.slice(0, 20)} in ${k.localName} steht Leerraum. Das amtliche Prüfprogramm zählt ihn als Nachkommastellen (BR-DEC).`);
+      if (stellen.length > 2) melde("EN16931_NACHKOMMASTELLEN", k.localName, k, `${k.localName} hat mehr als zwei Nachkommastellen: ${k.text.slice(0, 20)}${regel}.`);
+      else if (k.localName !== "TaxTotalAmount" && nachkomma(k.roh ?? "").length > 2) melde("EN16931_NACHKOMMASTELLEN", k.localName, k, `Hinter dem Betrag ${k.text.slice(0, 20)} in ${k.localName} steht Leerraum. Das amtliche Prüfprogramm zählt ihn als Nachkommastellen${regel}.`);
     }
-    k.children.forEach(gehe);
+    for (const kind of k.children) gehe(kind, k, position || /^(?:InvoiceLine|CreditNoteLine|IncludedSupplyChainTradeLineItem)$/.test(k.localName));
   };
-  gehe(root);
+  gehe(root, root, false);
 }
 
 function pruefeZahlung({ root, ubl, melde }: Rechnung): void {
@@ -203,9 +244,10 @@ function pruefeXRechnung({ root, ubl, melde }: Rechnung): void {
   const namen = suche(root, ubl ? "AdditionalDocumentReference" : `${VERTRAG}/AdditionalReferencedDocument`).flatMap(({ knoten }) => suche(knoten, ubl ? "Attachment/EmbeddedDocumentBinaryObject/@filename" : "AttachmentBinaryObject/@filename").slice(0, 1));
   const doppelt = namen.find((n, i) => namen.findIndex((m) => m.wert === n.wert) < i);
   if (doppelt) melde("XR_BR_DE22", "BT-125", doppelt.knoten, "Zwei eingebettete Anlagen tragen denselben Dateinamen (BR-DE-22).");
-  // IBAN bei SEPA (BR-DE-19/20, amtlich eine Warnung)
-  for (const { knoten, wert } of suche(root, ubl ? "PaymentMeans[PaymentMeansCode=58]/PayeeFinancialAccount/ID | PaymentMeans[PaymentMeansCode=59]/PaymentMandate/PayerFinancialAccount/ID" : `${C_ZAHLUNG}[TypeCode=58]/PayeePartyCreditorFinancialAccount/IBANID | ${C_ZAHLUNG}[TypeCode=59]/PayerPartyDebtorFinancialAccount/IBANID`))
-    if (wert && !ibanGueltig(wert)) melde("XR_IBAN", "BT-84/BT-91", knoten, "Die IBAN ist nicht gültig, die Prüfziffer passt nicht (BR-DE-19/20).", "warnung");
+  // IBAN bei SEPA, amtlich eine Warnung: Überweisung (58) und Lastschrift (59)
+  for (const [feld, regel, pfad] of ubl ? [["BT-84", "BR-DE-19", "PaymentMeans[PaymentMeansCode=58]/PayeeFinancialAccount/ID"], ["BT-91", "BR-DE-20", "PaymentMeans[PaymentMeansCode=59]/PaymentMandate/PayerFinancialAccount/ID"]] as const
+    : [["BT-84", "BR-DE-19", `${C_ZAHLUNG}[TypeCode=58]/PayeePartyCreditorFinancialAccount/IBANID`], ["BT-91", "BR-DE-20", `${C_ZAHLUNG}[TypeCode=59]/PayerPartyDebtorFinancialAccount/IBANID`]] as const)
+    for (const { knoten, wert } of suche(root, pfad)) if (wert && !ibanGueltig(wert)) melde("XR_IBAN", feld, knoten, `Die IBAN ist nicht gültig, die Prüfziffer passt nicht (${regel}).`, "warnung");
 }
 
 export function ibanGueltig(wert: string): boolean {

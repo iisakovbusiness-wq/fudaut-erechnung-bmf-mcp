@@ -73,7 +73,10 @@ export interface AttachmentEntry {
 export interface MonetaryTotals {
     fremd?: {
         summe: number;
-        fehler: number[];
+        fehler: {
+            zeile: number;
+            regel: string;
+        }[];
     } | null;
     positionenNettoSummeCent: number | null;
     positionenNettoZeile: number;
@@ -114,12 +117,17 @@ export interface NormalizedInvoice {
     abrechnungszeitraumVon: string | null;
     abrechnungszeitraumBis: string | null;
     kopf: {
+        /** Ob es die Gruppe mit den Rechnungssummen (BG-22) überhaupt gibt. */
+        summen: boolean;
+        /** Nur CII: Das Rechnungsdatum trägt format="102", ist aber anders geschrieben. */
+        datumFalschGeschrieben: boolean;
         verkaeuferSchemaFehlt: boolean;
         kaeuferSchemaFehlt: boolean;
         verkaeuferAdresse: boolean;
         kaeuferAdresse: boolean;
         zahlung: boolean;
-        kontakt: boolean;
+        /** Fehlende Angaben zum Ansprechpartner: alles, weil die Gruppe BG-6 fehlt, oder einzelne Felder (BT-41 bis BT-43) */
+        kontaktFehlt: readonly ("gruppe" | "name" | "telefon" | "email")[];
         ungueltigeUblBelege: number[];
     };
     verkaeuferName: string | null;

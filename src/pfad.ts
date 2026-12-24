@@ -7,7 +7,7 @@
  *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen
  *   A | B          beide Wege
  */
-import type { XmlNode } from "./xml.js";
+import { ohneRand, type XmlNode } from "./xml.js";
 
 /** wert ist ohne Leerraum am Rand, roh genau so, wie es in der Datei steht. */
 export interface Treffer { knoten: XmlNode; wert: string; roh: string; attribut?: true }
@@ -64,12 +64,12 @@ function folge(start: XmlNode, w: Weg): Treffer[] {
   for (const s of w) {
     if (s.name.startsWith("@")) {
       const name = s.name.slice(1);
-      return stand.flatMap((k) => (k.attrs[name] === undefined ? [] : [{ knoten: k, wert: k.attrs[name].trim(), roh: k.attrs[name], attribut: true as const }]));
+      return stand.flatMap((k) => (k.attrs[name] === undefined ? [] : [{ knoten: k, wert: ohneRand(k.attrs[name]), roh: k.attrs[name], attribut: true as const }]));
     }
     stand = stand.flatMap((k) => (s.name === "." ? [k] : s.tief ? nachfahren(k, s.name) : k.children.filter((c) => c.localName === s.name)))
       .filter((k) => s.bedingungen.every((b) => erfuellt(k, b)));
   }
-  return stand.map((knoten) => ({ knoten, wert: knoten.text.trim(), roh: knoten.roh ?? knoten.text }));
+  return stand.map((knoten) => ({ knoten, wert: knoten.text, roh: knoten.roh ?? knoten.text }));
 }
 
 /** Ein Treffer zählt als belegt, wenn er Text oder Unterelemente trägt. Ein leeres Element ist keine Angabe. */

@@ -180,7 +180,7 @@ export function validateInvoiceAgainstBmf2026(
       code: "EN16931_BT1_FEHLT",
       feld: "BT-1",
       zeile: inv.wurzelZeile,
-      meldung: "Rechnungsnummer (BT-1) fehlt.",
+      meldung: "Rechnungsnummer (BT-1) fehlt (BR-02).",
     });
   }
   // Ein UBL-Datum darf eine Zeitzone tragen. In CII prüft das amtliche Programm nur die Schreibweise, nicht den Kalender.
@@ -191,7 +191,8 @@ export function validateInvoiceAgainstBmf2026(
       code: "EN16931_BT2_UNGUELTIG",
       feld: "BT-2",
       zeile: inv.wurzelZeile,
-      meldung: `Ausstellungsdatum (BT-2) fehlt oder ist kein gültiges Kalenderdatum ("${inv.ausstellungsdatum ?? ""}").`,
+      meldung: inv.kopf.datumFalschGeschrieben ? "Ausstellungsdatum (BT-2) ist falsch geschrieben, verlangt ist JJJJMMTT (CII-DT-097)."
+        : `Ausstellungsdatum (BT-2) fehlt oder ist kein gültiges Kalenderdatum ("${inv.ausstellungsdatum ?? ""}") (BR-03).`,
     });
   }
   if (!inv.typcode) {
@@ -200,7 +201,7 @@ export function validateInvoiceAgainstBmf2026(
       code: "EN16931_BT3_FEHLT",
       feld: "BT-3",
       zeile: inv.typcodeZeile,
-      meldung: "Rechnungsart-Code (BT-3) fehlt.",
+      meldung: "Rechnungsart-Code (BT-3) fehlt (BR-04).",
     });
   } else if (!VALID_TYPE_CODES.has(inv.typcode)) {
     befunde.push({
@@ -253,7 +254,7 @@ export function validateInvoiceAgainstBmf2026(
     meldung:"Prüfen Sie Dokumenttyp und ID-Schema der Referenz. Bei einer gewöhnlichen UBL-Anlage entfallen beide Angaben (UBL-SR-43).",
   });
   if (/(?:^|:)xrechnung_3\.\d+(?:\.\d+)?(?:$|#)/i.test(inv.profilId??"")) {
-    if (!inv.geschaeftsprozessId?.trim()) befunde.push({
+    if (inv.geschaeftsprozessId === null) befunde.push({
       stufe:"fehler", code:"XR_BT23_PROZESS", feld:"BT-23", zeile:inv.wurzelZeile,
       meldung:"Die Kennung für den Geschäftsprozess fehlt. Prüfen Sie die Profileinstellungen des Exports.",
     });
@@ -269,9 +270,10 @@ export function validateInvoiceAgainstBmf2026(
       stufe:"fehler", code:"XR_BG16_ZAHLUNG", feld:"BG-16", zeile:inv.wurzelZeile,
       meldung:"Ergänzen Sie die Zahlungsanweisungen mit dem Code für die vereinbarte Zahlungsart.",
     });
-    if (!inv.kopf.kontakt) befunde.push({
+    if (inv.kopf.kontaktFehlt.length) befunde.push({
       stufe:"fehler", code:"XR_BG6_KONTAKT", feld:"BG-6", zeile:inv.wurzelZeile,
-      meldung:"Die Kontaktangaben des Verkäufers sind unvollständig. Prüfen Sie Name oder Abteilung, Telefon und E-Mail.",
+      meldung: inv.kopf.kontaktFehlt.includes("gruppe") ? "Der Ansprechpartner des Verkäufers fehlt. Die XRechnung verlangt Name oder Abteilung, Telefon und E-Mail (BR-DE-2)."
+        : `Beim Ansprechpartner des Verkäufers fehlt: ${inv.kopf.kontaktFehlt.map((was)=>({ gruppe:"alles (BR-DE-2)", name:"Name oder Abteilung (BR-DE-5)", telefon:"Telefonnummer (BR-DE-6)", email:"E-Mail-Adresse (BR-DE-7)" })[was]).join(", ")}.`,
     });
   }
   // § 14 UStG gilt für steuerbare Umsätze eines Leistenden in Deutschland; ein Steuervertreter nennt seine eigene USt-IdNr. (BT-63).
@@ -303,17 +305,20 @@ export function validateInvoiceAgainstBmf2026(
   const bt108 = s.zuschlaegeSummeCent ?? 0;
   const bt113 = s.vorausbezahltCent ?? 0;
 
-  if (s.positionenNettoSummeCent === null) {
-    befunde.push({ stufe: "fehler", code: "EN16931_BT106_FEHLT", feld: "BT-106", zeile: inv.wurzelZeile, meldung: "Summe der Positionsnettobeträge (BT-106) fehlt." });
+  if (!inv.kopf.summen) {
+    befunde.push({ stufe: "fehler", code: "EN16931_SUMMEN_FEHLEN", feld: "BG-22", zeile: inv.wurzelZeile, meldung: `Die Gruppe mit den Rechnungssummen (BG-22) fehlt ganz${inv.syntax === "CII" ? " (BR-CO-15)" : ""}.` });
   }
-  if (s.steuerbasisSummeCent === null) {
-    befunde.push({ stufe: "fehler", code: "EN16931_BT109_FEHLT", feld: "BT-109", zeile: inv.wurzelZeile, meldung: "Gesamtbetrag ohne Umsatzsteuer (BT-109) fehlt." });
+  if (inv.kopf.summen && s.positionenNettoSummeCent === null) {
+    befunde.push({ stufe: "fehler", code: "EN16931_BT106_FEHLT", feld: "BT-106", zeile: inv.wurzelZeile, meldung: "Summe der Positionsnettobeträge (BT-106) fehlt (BR-12)." });
   }
-  if (s.bruttoSummeCent === null) {
-    befunde.push({ stufe: "fehler", code: "EN16931_BT112_FEHLT", feld: "BT-112", zeile: inv.wurzelZeile, meldung: "Gesamtbetrag mit Umsatzsteuer (BT-112) fehlt." });
+  if (inv.kopf.summen && s.steuerbasisSummeCent === null) {
+    befunde.push({ stufe: "fehler", code: "EN16931_BT109_FEHLT", feld: "BT-109", zeile: inv.wurzelZeile, meldung: "Gesamtbetrag ohne Umsatzsteuer (BT-109) fehlt (BR-13)." });
   }
-  if (s.zahlbetragCent === null) {
-    befunde.push({ stufe: "fehler", code: "EN16931_BT115_FEHLT", feld: "BT-115", zeile: inv.wurzelZeile, meldung: "Fälliger Zahlbetrag (BT-115) fehlt." });
+  if (inv.kopf.summen && s.bruttoSummeCent === null) {
+    befunde.push({ stufe: "fehler", code: "EN16931_BT112_FEHLT", feld: "BT-112", zeile: inv.wurzelZeile, meldung: "Gesamtbetrag mit Umsatzsteuer (BT-112) fehlt (BR-14)." });
+  }
+  if (inv.kopf.summen && s.zahlbetragCent === null) {
+    befunde.push({ stufe: "fehler", code: "EN16931_BT115_FEHLT", feld: "BT-115", zeile: inv.wurzelZeile, meldung: "Fälliger Zahlbetrag (BT-115) fehlt (BR-15)." });
   }
 
   // BR-CO-10: Summe der BT-131 == BT-106
@@ -324,7 +329,7 @@ export function validateInvoiceAgainstBmf2026(
       code: "EN16931_BR_CO_10_BT106_SUMME",
       feld: "BT-106",
       zeile: s.positionenNettoZeile,
-      meldung: `BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht von der Summe der Positionsnettobeträge BT-131 (${centsAlsDeutsch(berechneteBt106, waehrung)}) ab.`,
+      meldung: `BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht von der Summe der Positionsnettobeträge BT-131 (${centsAlsDeutsch(berechneteBt106, waehrung)}) ab (BR-CO-10).`,
     });
   }
 
@@ -352,7 +357,7 @@ export function validateInvoiceAgainstBmf2026(
   }
   // Die Summe fehlt zusammen mit den Einzelbeträgen oder stimmt mit ihnen überein, etwas Drittes lässt die Norm nicht zu.
   const summeBg20 = inv.dokumentNachlaesse.reduce((a, x) => a + x.betragCent, 0);
-  if (s.nachlaesseSummeCent === null ? inv.dokumentNachlaesse.length > 0 : summeBg20 !== s.nachlaesseSummeCent) {
+  if (s.nachlaesseSummeCent === null ? inv.kopf.summen && inv.dokumentNachlaesse.length > 0 : summeBg20 !== s.nachlaesseSummeCent) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_11_BT107_SUMME",
@@ -360,11 +365,11 @@ export function validateInvoiceAgainstBmf2026(
       zeile: s.nachlaesseSummeCent === null ? inv.dokumentNachlaesse[0]!.zeile : s.nachlaesseZeile,
       meldung: s.nachlaesseSummeCent === null
         ? `Die Rechnung enthält Nachlässe über ${centsAlsDeutsch(summeBg20, waehrung)}, ihre Summe fehlt in BT-107 (BR-CO-11).`
-        : `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein.`,
+        : `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein (BR-CO-11).`,
     });
   }
   const summeBg21 = inv.dokumentZuschlaege.reduce((a, x) => a + x.betragCent, 0);
-  if (s.zuschlaegeSummeCent === null ? inv.dokumentZuschlaege.length > 0 : summeBg21 !== s.zuschlaegeSummeCent) {
+  if (s.zuschlaegeSummeCent === null ? inv.kopf.summen && inv.dokumentZuschlaege.length > 0 : summeBg21 !== s.zuschlaegeSummeCent) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_12_BT108_SUMME",
@@ -372,7 +377,7 @@ export function validateInvoiceAgainstBmf2026(
       zeile: s.zuschlaegeSummeCent === null ? inv.dokumentZuschlaege[0]!.zeile : s.zuschlaegeZeile,
       meldung: s.zuschlaegeSummeCent === null
         ? `Die Rechnung enthält Zuschläge über ${centsAlsDeutsch(summeBg21, waehrung)}, ihre Summe fehlt in BT-108 (BR-CO-12).`
-        : `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein.`,
+        : `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein (BR-CO-12).`,
     });
   }
 
@@ -385,7 +390,7 @@ export function validateInvoiceAgainstBmf2026(
         code: "EN16931_BR_CO_13_BT109_ARITHMETIK",
         feld: "BT-109",
         zeile: s.steuerbasisZeile,
-        meldung: `BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) entspricht nicht BT-106 minus BT-107 plus BT-108 (${centsAlsDeutsch(erwartetBt109, waehrung)}).`,
+        meldung: `BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) entspricht nicht BT-106 minus BT-107 plus BT-108: ${centsAlsDeutsch(erwartetBt109, waehrung)} (BR-CO-13).`,
       });
     }
   }
@@ -399,21 +404,23 @@ export function validateInvoiceAgainstBmf2026(
       code: "EN16931_BR_CO_14_BT110_STEUERSUMME",
       feld: "BT-110",
       zeile: s.steuerSummeZeile,
-      meldung: `Steuergesamtbetrag BT-110 (${centsAlsDeutsch(s.steuerSummeCent, waehrung)}) weicht von der Summe der Steuerteilbeträge BT-117 (${centsAlsDeutsch(summeBt117, waehrung)}) ab.`,
+      meldung: `Steuergesamtbetrag BT-110 (${centsAlsDeutsch(s.steuerSummeCent, waehrung)}) weicht von der Summe der Steuerteilbeträge BT-117 (${centsAlsDeutsch(summeBt117, waehrung)}) ab (BR-CO-14).`,
     });
   }
   for (const st of inv.steuerAufschluesselung) {
     if (st.basisCent !== null && st.steuerCent !== null && st.satzScaled !== null) {
       const erwartetSteuer = prozentAufCent(st.basisCent, st.satzScaled);
-      const diff = Math.abs(erwartetSteuer - st.steuerCent);
+      const diff = Math.abs(erwartetSteuer - st.steuerCent), ohneVorzeichen = Math.abs(Math.abs(erwartetSteuer) - Math.abs(st.steuerCent));
+      // BR-CO-17 lässt Abweichungen unter einem Euro zu und vergleicht ohne Vorzeichen. In CII geht dort auch genau ein Euro durch, nur bei S fällt er auf (BR-S-09), und bei IGIC und IPSI rechnet das Programm gar nicht nach.
+      const cii = inv.syntax === "CII", kanaren = st.kategorie === "L" || st.kategorie === "M", genauEiner = cii && ohneVorzeichen === 100;
+      const regel = cii && kanaren ? (st.kategorie === "L" ? "BR-AF-09" : "BR-AG-09") : genauEiner && st.kategorie === "S" ? "BR-S-09" : "BR-CO-17";
       if (diff > 1) {
         befunde.push({
-          // BR-CO-17 lässt Abweichungen unter einem Euro zu und vergleicht ohne Vorzeichen.
-          stufe: Math.abs(Math.abs(erwartetSteuer) - Math.abs(st.steuerCent)) >= 100 ? "fehler" : "warnung",
+          stufe: ohneVorzeichen >= 100 && !(cii && kanaren) && !(genauEiner && st.kategorie !== "S") ? "fehler" : "warnung",
           code: "EN16931_STEUERBETRAG_RECHENFEHLER",
           feld: "BT-117",
           zeile: st.zeile,
-          meldung: `Steuerbetrag BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} vom rechnerischen Steuerbetrag (${centsAlsDeutsch(erwartetSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab.`,
+          meldung: `Steuerbetrag BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} vom rechnerischen Steuerbetrag (${centsAlsDeutsch(erwartetSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (${regel}).`,
         });
       }
     }
@@ -429,14 +436,14 @@ export function validateInvoiceAgainstBmf2026(
         code: "EN16931_BR_CO_15_BT112_BRUTTO",
         feld: "BT-112",
         zeile: s.bruttoZeile,
-        meldung: `Bruttogesamtbetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) entspricht nicht BT-109 plus BT-110 (${centsAlsDeutsch(erwartetBt112, waehrung)}).`,
+        meldung: `Bruttogesamtbetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) entspricht nicht BT-109 plus BT-110: ${centsAlsDeutsch(erwartetBt112, waehrung)} (BR-CO-15).`,
       });
     }
   }
 
-  for(const z of s.fremd?.fehler??[])befunde.push({
-    stufe:"fehler",code:"XR_DEX09_ANGABEN",feld:"BG-DEX-09",zeile:z,
-    meldung:"Prüfen Sie Art, Beschreibung und Betrag der Fremdforderung. Verwenden Sie die Rechnungswährung und höchstens zwei Nachkommastellen.",
+  for(const f of s.fremd?.fehler??[])befunde.push({
+    stufe:"fehler",code:"XR_DEX09_ANGABEN",feld:"BG-DEX-09",zeile:f.zeile,
+    meldung:`Prüfen Sie Art, Beschreibung und Betrag der Fremdforderung. Verwenden Sie die Rechnungswährung und höchstens zwei Nachkommastellen (${f.regel}).`,
   });
   const erwartetBt115=erwarteterZahlbetrag(s);
   if (erwartetBt115!==null && s.zahlbetragCent!==null && erwartetBt115!==s.zahlbetragCent) {
@@ -446,7 +453,7 @@ export function validateInvoiceAgainstBmf2026(
       code:s.fremd?"XR_DEX09_ZAHLBETRAG":"EN16931_BR_CO_16_BT115_ZAHLBETRAG",
       feld:"BT-115",
       zeile:s.zahlbetragZeile,
-      meldung:`Der Zahlbetrag BT-115 stimmt nicht. Bruttobetrag minus Zahlungen plus Rundung${erweiterung} ergibt ${centsAlsDeutsch(erwartetBt115,waehrung)}.`,
+      meldung:`Der Zahlbetrag BT-115 stimmt nicht. Bruttobetrag minus Zahlungen plus Rundung${erweiterung} ergibt ${centsAlsDeutsch(erwartetBt115,waehrung)}${s.fremd?"":" (BR-CO-16)"}.`,
     });
   }
 

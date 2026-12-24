@@ -18,6 +18,10 @@ export interface Regel {
     verboten?: true;
     /** Die amtliche Regel fragt nur, ob die Angabe da ist; eine leere genügt ihr. Leere Elemente verbietet erst die XRechnung. */
     leerGilt?: "ubl" | "beide";
+    /** Eigene Nummer, wenn die Angabe dasteht, aber leer ist. */
+    leer?: string;
+    /** Bei verbotenen Angaben die Nummer je Angabe. */
+    je?: Readonly<Record<string, string>>;
     ubl?: Paar;
     cii?: Paar;
     de: string;

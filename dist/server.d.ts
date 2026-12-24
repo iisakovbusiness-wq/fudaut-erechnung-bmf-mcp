@@ -15,13 +15,16 @@ import { Pdfa3XmpCheckResult } from "./pdfa3Xmp.js";
 import { ShopwareStornoCheckResult } from "./shopwareStorno.js";
 import { GaebParseResult } from "./gaebParser.js";
 export declare const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export declare const SERVER_VERSION = "2.0.0";
+export declare const SERVER_VERSION = "2.1.0";
 /** Löst einen relativen Pfad sicher innerhalb von basisOrdner auf; weist Ausbrüche und Symlinks/Junctions nach außen ab. */
 export declare function sichereDateiImOrdner(basisReal: string, pfadEingabe: string): {
     vollPfad: string;
     relativ: string;
     bytes: Buffer;
 };
+type Befund = BmfCheckResult["befunde"][number];
+/** Schlusszeile mit dem Verzeichnis der Regeln, wenn ein Fehler auf einer amtlichen Regel beruht. */
+export declare function verzeichnisHinweis(befunde: Befund[]): string;
 export declare function formatiereBmfBericht(r: BmfCheckResult): string;
 /** Ergebnis ohne den Rohtext der Rechnung: Den braucht nur, wer die Prüfungen im selben Programm verkettet. */
 export declare function xmpErgebnis(r: Pdfa3XmpCheckResult): Record<string, unknown>;
@@ -30,3 +33,4 @@ export declare function formatiereStornoBericht(r: ShopwareStornoCheckResult): s
 export declare function formatiereGaebBericht(r: GaebParseResult): string;
 export declare function createErechnungMcpServer(customRootDir?: string): McpServer;
 export declare function startStdioServer(customRootDir?: string): void;
+export {};

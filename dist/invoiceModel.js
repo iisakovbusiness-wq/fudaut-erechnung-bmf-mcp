@@ -42,7 +42,9 @@ function parseUblAllowanceCharges(parent, ungueltige, kontext) {
     const nachlaesse = [];
     const zuschlaege = [];
     for (const ac of childrenByLocal(parent, "AllowanceCharge")) {
-        const indTxt = (textAtPath(ac, "ChargeIndicator") ?? "false").trim().toLowerCase();
+        const indTxt = (textAtPath(ac, "ChargeIndicator") ?? "").trim();
+        if (!/^(?:true|false|1|0)$/.test(indTxt))
+            continue; // weder Nachlass noch Zuschlag, das meldet der Aufbau
         const istZuschlag = indTxt === "true" || indTxt === "1";
         const amtNode = childByLocal(ac, "Amount");
         const amt = leseBetragFeld(amtNode, `${kontext}/Amount`, ungueltige);
@@ -79,7 +81,9 @@ function parseCiiAllowanceCharges(parent, ungueltige, kontext, extended) {
     if (!parent)
         return { nachlaesse, zuschlaege };
     for (const ac of childrenByLocal(parent, "SpecifiedTradeAllowanceCharge")) {
-        const indTxt = (textAtPath(ac, "ChargeIndicator", "Indicator") ?? "false").trim().toLowerCase();
+        const indTxt = (textAtPath(ac, "ChargeIndicator", "Indicator") ?? "").trim();
+        if (!/^(?:true|false|1|0)$/.test(indTxt))
+            continue; // weder Nachlass noch Zuschlag, das meldet CII-SR-463
         const istZuschlag = indTxt === "true" || indTxt === "1";
         const amtNode = childByLocal(ac, "ActualAmount");
         const amt = leseBetragFeld(amtNode, `${kontext}/ActualAmount`, ungueltige);
@@ -138,7 +142,8 @@ function fremdforderungen(root, waehrung) {
             || felder.length !== 1 || !wert || wert.hatMehrAlsZweiNachkommastellen
             || !Number.isSafeInteger(wert.cents) || !Number.isSafeInteger(summe + wert.cents)
             || !waehrung || f?.attrs.currencyID !== waehrung) {
-            fehler.push(g.line);
+            fehler.push({ zeile: g.line, regel: !textAtPath(g, "ID")?.trim() ? "BR-DEX-10" : !textAtPath(g, "InstructionID")?.trim() ? "BR-DEX-12" : !f?.text.trim() ? "BR-DEX-11"
+                    : !wert ? "cvc-datatype-valid" : f.attrs.currencyID !== waehrung ? "BR-DEX-14" : wert.hatMehrAlsZweiNachkommastellen || (f.text.trim().split(".")[1]?.length ?? 0) > 2 ? "BR-DEX-13" : "cvc-complex-type" });
             continue;
         }
         summe += wert.cents;
@@ -152,8 +157,11 @@ export function erwarteterZahlbetrag(s) {
         return null;
     return s.bruttoSummeCent - (s.vorausbezahltCent ?? 0) + (s.rundungsbetragCent ?? 0) + (s.fremd?.summe ?? 0);
 }
-function ohneSchema(node) {
-    return !!node?.text?.trim() && !node.attrs.schemeID?.trim();
+/** Fehlt ein Beteiligter ganz, ist das der Befund, nicht jede einzelne Angabe darin. */
+const ohneInhalt = (beteiligter) => !beteiligter?.children.length;
+/** In UBL fragt BR-62 nur, ob das Attribut da ist; ein leeres meldet die Codeliste. */
+function ohneSchema(node, leerGilt = false) {
+    return !!node?.text?.trim() && (leerGilt ? node.attrs.schemeID === undefined : !node.attrs.schemeID?.trim());
 }
 function extractUbl(root, isCreditNote) {
     const ungueltige = [];
@@ -211,7 +219,8 @@ function extractUbl(root, isCreditNote) {
     }
     // Verkäufer & Käufer
     const sellerParty = pathByLocal(root, "AccountingSupplierParty", "Party");
-    const verkaeuferName = textAtPath(sellerParty, "PartyLegalEntity", "RegistrationName");
+    const firma = (party) => childrenByLocal(party, "PartyLegalEntity").map((p) => textAtPath(p, "RegistrationName")).find((n) => n?.trim()) ?? null;
+    const verkaeuferName = firma(sellerParty);
     const kontakt = childByLocal(sellerParty, "Contact");
     const ungueltigeUblBelege = childrenByLocal(root, "AdditionalDocumentReference").filter(ref => {
         // UBL-SR-43 gilt im Kopf. Ohne Objekttyp 130 (bei Gutschriften
@@ -234,7 +243,7 @@ function extractUbl(root, isCreditNote) {
         }
     }
     const buyerParty = pathByLocal(root, "AccountingCustomerParty", "Party");
-    const kaeuferName = textAtPath(buyerParty, "PartyLegalEntity", "RegistrationName");
+    const kaeuferName = firma(buyerParty);
     const kaeuferUstId = textAtPath(buyerParty, "PartyTaxScheme", "CompanyID");
     // Lieferung & Abrechnungszeitraum
     const lieferdatum = normalisiereDatum(textAtPath(root, "Delivery", "ActualDeliveryDate"));
@@ -329,12 +338,14 @@ function extractUbl(root, isCreditNote) {
     return {
         syntax: isCreditNote ? "UBL_CREDIT_NOTE" : "UBL_INVOICE",
         kopf: {
-            verkaeuferSchemaFehlt: ohneSchema(childByLocal(sellerParty, "EndpointID")),
-            kaeuferSchemaFehlt: ohneSchema(childByLocal(buyerParty, "EndpointID")),
-            verkaeuferAdresse: !!textAtPath(sellerParty, "EndpointID")?.trim(),
-            kaeuferAdresse: !!textAtPath(buyerParty, "EndpointID")?.trim(),
-            zahlung: !!textAtPath(root, "PaymentMeans", "PaymentMeansCode")?.trim(),
-            kontakt: ["Name", "Telephone", "ElectronicMail"].every(k => !!textAtPath(kontakt, k)?.trim()),
+            summen: !!childByLocal(root, "LegalMonetaryTotal"),
+            datumFalschGeschrieben: false,
+            verkaeuferSchemaFehlt: ohneSchema(childByLocal(sellerParty, "EndpointID"), true),
+            kaeuferSchemaFehlt: ohneSchema(childByLocal(buyerParty, "EndpointID"), true),
+            verkaeuferAdresse: ohneInhalt(sellerParty) || !!textAtPath(sellerParty, "EndpointID")?.trim(),
+            kaeuferAdresse: ohneInhalt(buyerParty) || !!textAtPath(buyerParty, "EndpointID")?.trim(),
+            zahlung: !!childByLocal(root, "PaymentMeans"),
+            kontaktFehlt: !kontakt ? ["gruppe"] : [["name", "Name"], ["telefon", "Telephone"], ["email", "ElectronicMail"]].filter(([, k]) => !textAtPath(kontakt, k)?.trim()).map(([was]) => was),
             ungueltigeUblBelege,
         },
         wurzelZeile: root.line,
@@ -571,14 +582,15 @@ function extractCii(root) {
     return {
         syntax: "CII",
         kopf: {
+            summen: !!hms,
+            datumFalschGeschrieben: ausgabeDatum?.attrs.format === "102" && !/^\d{8}$/.test(rohDatum ?? ""),
             verkaeuferSchemaFehlt: ohneSchema(pathByLocal(seller, "URIUniversalCommunication", "URIID")),
             kaeuferSchemaFehlt: ohneSchema(pathByLocal(buyer, "URIUniversalCommunication", "URIID")),
-            verkaeuferAdresse: !!textAtPath(seller, "URIUniversalCommunication", "URIID")?.trim(),
-            kaeuferAdresse: !!textAtPath(buyer, "URIUniversalCommunication", "URIID")?.trim(),
-            zahlung: !!textAtPath(settlement, "SpecifiedTradeSettlementPaymentMeans", "TypeCode")?.trim(),
-            kontakt: !!(textAtPath(seller, "DefinedTradeContact", "PersonName")?.trim() || textAtPath(seller, "DefinedTradeContact", "DepartmentName")?.trim())
-                && !!textAtPath(seller, "DefinedTradeContact", "TelephoneUniversalCommunication", "CompleteNumber")?.trim()
-                && !!textAtPath(seller, "DefinedTradeContact", "EmailURIUniversalCommunication", "URIID")?.trim(),
+            verkaeuferAdresse: ohneInhalt(seller) || !!textAtPath(seller, "URIUniversalCommunication", "URIID")?.trim(),
+            kaeuferAdresse: ohneInhalt(buyer) || !!textAtPath(buyer, "URIUniversalCommunication", "URIID")?.trim(),
+            zahlung: !!childByLocal(settlement, "SpecifiedTradeSettlementPaymentMeans"),
+            kontaktFehlt: ohneInhalt(seller) ? [] : !childByLocal(seller, "DefinedTradeContact") ? ["gruppe"] : [["name", ["PersonName"]], ["telefon", ["TelephoneUniversalCommunication", "CompleteNumber"]], ["email", ["EmailURIUniversalCommunication", "URIID"]]]
+                .filter(([was, pfad]) => !textAtPath(seller, "DefinedTradeContact", ...pfad)?.trim() && !(was === "name" && textAtPath(seller, "DefinedTradeContact", "DepartmentName")?.trim())).map(([was]) => was),
             ungueltigeUblBelege: [],
         },
         wurzelZeile: root.line,

@@ -4,5 +4,13 @@
  */
 import type { Melder } from "./aufbau.js";
 import type { XmlNode } from "./xml.js";
+export declare const regel: (kategorie: string, nr: string) => string;
+/** Bei diesen Kategorien bildet jeder Steuersatz eine eigene Zeile der Aufschlüsselung. */
+export declare const mitSatz: (kategorie: string) => boolean;
+/**
+ * Genau ein Euro daneben: Die amtliche Regel lautet „Grundlage - 1 < Summe < Grundlage + 1“ und rechnet die Grenze mit
+ * Gleitkommazahlen. 101,10 - 1 ergibt dort 100,09999…, die Rechnung geht dann durch, 1000 - 1 nicht. In UBL vergleicht sie danach auf alle Stellen genau.
+ */
+export declare function geradeNochErlaubt(betrag: number, soll: number, ubl: boolean): boolean;
 /** @param streng false bei ZUGFeRD EXTENDED: Nur dort zählen Versandkosten aus SpecifiedLogisticsServiceCharge als Zuschlag. */
 export declare function pruefeSteuer(root: XmlNode, ubl: boolean, streng: boolean, melde: Melder): void;

@@ -4,8 +4,9 @@
  */
 import type { Melder } from "./aufbau.js";
 import { suche, type Treffer } from "./pfad.js";
-import { ABRECHNUNG, CP, C_VERTRETER, U_VERKAEUFER, up } from "./pflicht-regeln.js";
-import type { XmlNode } from "./xml.js";
+import { ABRECHNUNG, CP, CP_ABRECHNUNG, C_STEUER, C_VERTRETER, U_VERKAEUFER, up } from "./pflicht-regeln.js";
+import { mitSatz, regel as steuerregel } from "./steuerpruefung.js";
+import { ohneRand, type XmlNode } from "./xml.js";
 
 type Stelle = readonly [regel: string, feld: string, pfad: string, nur?: "xr"];
 /** Angaben, bei denen Leerraum immer zur Ablehnung führt */
@@ -24,6 +25,8 @@ const CODE = /(?:Code|Indicator)$|^Date(?:Time)?String$/, ATTRIBUTE = ["currency
 const mitRand = (t: Treffer) => t.wert !== "" && t.roh !== t.wert;
 const zeitraum = (k: XmlNode) => [suche(k, "StartDateTime/DateTimeString")[0], suche(k, "EndDateTime/DateTimeString")[0]] as const;
 
+const betragsgleich = (root: XmlNode) => { const [netto, brutto] = ["TaxBasisTotalAmount", "GrandTotalAmount"].map((n) => suche(root, `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation/${n}`)[0]?.wert); return netto !== undefined && Number(netto) === Number(brutto); };
+
 /** @param szenario ob das amtliche Programm die Kennung aus BT-24 kennt, sobald der Leerraum weg ist */
 export function pruefeLeerraum(root: XmlNode, ubl: boolean, xr: boolean, streng: boolean, szenario: boolean, melde: Melder): void {
   const gemeldet = new Set<XmlNode>();
@@ -40,7 +43,8 @@ export function pruefeLeerraum(root: XmlNode, ubl: boolean, xr: boolean, streng:
   const summen = suche(root, ubl ? "TaxTotal/TaxAmount/@currencyID" : `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation/TaxTotalAmount/@currencyID`);
   for (const [regel, feld, pfad] of [["BR-CO-15", "BT-5", ubl ? "DocumentCurrencyCode" : `${ABRECHNUNG}/InvoiceCurrencyCode`], ["BR-53", "BT-6", ubl ? "TaxCurrencyCode" : `${ABRECHNUNG}/TaxCurrencyCode`]] as const) {
     const code = suche(root, pfad)[0], passend = code?.wert ? summen.filter((s) => s.wert === code.wert) : [];
-    if (code && passend.length && !passend.some((s) => s.roh === code.roh)) fehler(mitRand(code) ? code : passend[0]!, feld, "den Währungscode", regel);
+    // Ist Brutto gleich Netto, rechnet BR-CO-15 in CII nicht nach; dann zählt erst die XRechnung die Steuerbeträge.
+    if (code && passend.length && !passend.some((s) => s.roh === code.roh)) fehler(mitRand(code) ? code : passend[0]!, feld, "den Währungscode", !ubl && feld === "BT-5" && xr && betragsgleich(root) ? "PEPPOL-EN16931-R054" : regel);
     // Mit eigener Steuerwährung kürzt die XRechnung-Regel in UBL nur den Code, nicht das Attribut am Betrag.
     else if (ubl && xr && passend.length && passend.every(mitRand) && suche(root, "TaxCurrencyCode").length) fehler(passend[0]!, feld, "den Währungscode", "PEPPOL-EN16931-R055");
   }
@@ -53,6 +57,16 @@ export function pruefeLeerraum(root: XmlNode, ubl: boolean, xr: boolean, streng:
     const andere = suche(root, `${U_VERKAEUFER}/PartyTaxScheme[CompanyID]/TaxScheme/ID`).filter((t) => t.roh.toUpperCase() !== "VAT"), verkannt = andere.find((t) => t.wert.toUpperCase() === "VAT");
     if (andere.length > 1 && verkannt) fehler(verkannt, "BT-31", "die Steuerart", "UBL-SR-13");
   } else {
+    // Eine Steuerzeile, deren Kategorie Leerraum trägt, zählt nicht mit. Bei S fällt das erst auf, wenn nur eine Position übrig bleibt (BR-S-01), sonst immer.
+    const zeilen = suche(root, `${C_STEUER}/CategoryCode`), posten = [`${CP_ABRECHNUNG}/ApplicableTradeTax/CategoryCode`, "//CategoryTradeTax/CategoryCode"].map((p) => suche(root, p));
+    for (const t of zeilen.filter(mitRand)) {
+      const genau = (liste: Treffer[]) => liste.filter((x) => x.roh === t.wert).length, summen = genau(zeilen);
+      // Nur bei O darf der Steuersatz fehlen. Mit Leerraum erkennt die Regel diese Ausnahme nicht.
+      const ohneSatz = t.wert === "O" && suche(root, `${C_STEUER}[CategoryCode=O][!RateApplicablePercent]/CategoryCode`).some((x) => x.knoten === t.knoten);
+      if (ohneSatz) fehler(t, "BT-118", "die Steuerkategorie", "BR-48");
+      const verkannt = t.wert !== "O" && posten.map(genau).some((n) => n > 0 && (mitSatz(t.wert) ? n + summen < 2 : summen !== 1));
+      if (verkannt) fehler(t, "BT-118", "die Steuerkategorie", steuerregel(t.wert, "01"));
+    }
     const vertreter = suche(root, `${C_VERTRETER}/SpecifiedTaxRegistration/ID/@schemeID`).filter((t) => t.wert.toUpperCase() === "VA");
     if (vertreter.length && vertreter.every(mitRand)) fehler(vertreter[0]!, "BT-63", "das Kennzeichen", "BR-56");
     // Zeiträume vergleicht die Regel in CII als Zeichenfolge, nicht als Datum.
@@ -69,7 +83,7 @@ export function pruefeLeerraum(root: XmlNode, ubl: boolean, xr: boolean, streng:
   }
 
   const gehe = (k: XmlNode) => {
-    const code = (CODE.test(k.localName) && k.roh !== undefined) || ATTRIBUTE.some((a) => k.attrs[a] !== undefined && k.attrs[a].trim() !== "" && k.attrs[a] !== k.attrs[a].trim());
+    const code = (CODE.test(k.localName) && k.roh !== undefined) || ATTRIBUTE.some((a) => k.attrs[a] !== undefined && ohneRand(k.attrs[a]) !== "" && k.attrs[a] !== ohneRand(k.attrs[a]));
     if (code && !gemeldet.has(k)) melde("EN16931_LEERRAUM", "Codes", k, "Um einen Code oder ein Datum steht Leerraum oder ein Zeilenumbruch. Das amtliche Prüfprogramm vergleicht Zeichen für Zeichen und lehnt die Rechnung deshalb womöglich ab.", "warnung");
     k.children.forEach(gehe);
   };

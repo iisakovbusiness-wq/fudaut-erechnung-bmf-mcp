@@ -405,9 +405,9 @@ export function auditShopwareStornoInvoice(inv) {
             });
         }
     }
-    for (const z of s.fremd?.fehler ?? [])
+    for (const f of s.fremd?.fehler ?? [])
         befunde.push({
-            stufe: "fehler", code: "XR_DEX09_ANGABEN", feld: "BG-DEX-09", zeile: z, abweichungCent: 0,
+            stufe: "fehler", code: "XR_DEX09_ANGABEN", feld: "BG-DEX-09", zeile: f.zeile, abweichungCent: 0,
             meldung: "Prüfen Sie Betrag, Währung und Angaben zur Fremdforderung.",
         });
     const erwZahl = erwarteterZahlbetrag(s);

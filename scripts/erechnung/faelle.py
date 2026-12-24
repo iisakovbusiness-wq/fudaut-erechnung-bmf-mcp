@@ -4,10 +4,12 @@
   python faelle.py urteile <berichte>    übernimmt die Urteile aus den Berichten des KoSIT-Validators
 
 Aufbau eines Falls: Name, Grundrechnung, Änderungen (Stelle, gelöschte Zeichen, neuer Text), Urteil.
-Urteil leer = angenommen, „kein Szenario“ = das Programm kennt die Fassung nicht, sonst die erste verletzte Regel.
+Urteil leer = angenommen, „kein Szenario“ = das Programm kennt die Fassung nicht, „ohne Regel“ = abgelehnt, ohne eine Regel zu nennen,
+sonst alle Regeln aus dem Bericht, durch Leerzeichen getrennt: erst die Fehler, dann Warnungen und Hinweise.
 Ablauf mit allen Befehlen: README.md.
 """
 import json
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,8 +23,8 @@ def rechnung(daten: dict, fall: list) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + text
 
 def als_text(daten: dict) -> str:
-    """Eine Zeile je Grundrechnung und je Fall, damit eine Änderung im Vergleich zweier Stände lesbar bleibt."""
-    zeile = lambda wert: json.dumps(wert, ensure_ascii=False, separators=(",", ":"))
+    """Eine Zeile je Grundrechnung und je Fall, damit eine Änderung im Vergleich zweier Stände lesbar bleibt. Unsichtbare Zeichen stehen als \\u-Folge da."""
+    zeile = lambda wert: re.sub("[^ -~\u00a1-\u017f\u20ac\u2026]", lambda z: json.dumps(z[0])[1:-1], json.dumps(wert, ensure_ascii=False, separators=(",", ":")))
     basen = ",\n".join(f"{zeile(name)}:{zeile(text)}" for name, text in daten["basen"].items())
     return (f'{{\n"quelle":{zeile(daten["quelle"])},\n"aufbau":{zeile(daten["aufbau"])},\n"basen":{{\n{basen}\n}},\n'
             '"faelle":[\n' + ",\n".join(zeile(fall) for fall in daten["faelle"]) + "\n]}\n")
@@ -33,9 +35,9 @@ def urteil(bericht: Path) -> str:
         return ""
     if any(e.tag.endswith("}noScenarioMatched") for e in wurzel.iter()):
         return "kein Szenario"
-    # Abgelehnt wird auch wegen Meldungen, die der Bericht nur als Warnung führt
-    meldungen = [m for stufe in ("error", "warning") for m in wurzel.iter() if m.tag.endswith("}message") and m.get("level") == stufe]
-    return next((m.get("code") for m in meldungen if m.get("code")), "Schema")
+    # Abgelehnt wird auch wegen Meldungen, die der Bericht nur als Warnung oder Hinweis führt
+    meldungen = [m.get("code") for stufe in ("error", "warning", "information") for m in wurzel.iter() if m.tag.endswith("}message") and m.get("level") == stufe]
+    return " ".join(dict.fromkeys(code for code in meldungen if code)) or "ohne Regel"
 
 def main(befehl: str, ordner: Path) -> int:
     daten = json.loads(DATEI.read_text(encoding="utf-8"))

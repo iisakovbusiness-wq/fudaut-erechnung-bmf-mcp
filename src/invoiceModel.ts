@@ -81,7 +81,7 @@ export interface AttachmentEntry {
 }
 
 export interface MonetaryTotals {
-  fremd?: {summe:number;fehler:number[]} | null;
+  fremd?: {summe:number;fehler:{zeile:number;regel:string}[]} | null;
   positionenNettoSummeCent: number | null; // BT-106
   positionenNettoZeile: number;
   nachlaesseSummeCent: number | null; // BT-107
@@ -120,12 +120,17 @@ export interface NormalizedInvoice {
   // EN 16931 unterscheidet den Handelsnamen vom vollständigen Namen.
   // Nur Existenzmerkmale, keine Adressen oder Kontaktdaten im Bericht.
   kopf: {
+    /** Ob es die Gruppe mit den Rechnungssummen (BG-22) überhaupt gibt. */
+    summen:boolean;
+    /** Nur CII: Das Rechnungsdatum trägt format="102", ist aber anders geschrieben. */
+    datumFalschGeschrieben:boolean;
     verkaeuferSchemaFehlt:boolean;
     kaeuferSchemaFehlt:boolean;
     verkaeuferAdresse:boolean;
     kaeuferAdresse:boolean;
     zahlung:boolean;
-    kontakt:boolean;
+    /** Fehlende Angaben zum Ansprechpartner: alles, weil die Gruppe BG-6 fehlt, oder einzelne Felder (BT-41 bis BT-43) */
+    kontaktFehlt:readonly ("gruppe"|"name"|"telefon"|"email")[];
     ungueltigeUblBelege:number[];
   };
   verkaeuferName: string | null;
@@ -196,7 +201,8 @@ function parseUblAllowanceCharges(
   const nachlaesse: AllowanceChargeEntry[] = [];
   const zuschlaege: AllowanceChargeEntry[] = [];
   for (const ac of childrenByLocal(parent, "AllowanceCharge")) {
-    const indTxt = (textAtPath(ac, "ChargeIndicator") ?? "false").trim().toLowerCase();
+    const indTxt = (textAtPath(ac, "ChargeIndicator") ?? "").trim();
+    if (!/^(?:true|false|1|0)$/.test(indTxt)) continue; // weder Nachlass noch Zuschlag, das meldet der Aufbau
     const istZuschlag = indTxt === "true" || indTxt === "1";
     const amtNode = childByLocal(ac, "Amount");
     const amt = leseBetragFeld(amtNode, `${kontext}/Amount`, ungueltige);
@@ -236,7 +242,8 @@ function parseCiiAllowanceCharges(
   const zuschlaege: AllowanceChargeEntry[] = [];
   if (!parent) return { nachlaesse, zuschlaege };
   for (const ac of childrenByLocal(parent, "SpecifiedTradeAllowanceCharge")) {
-    const indTxt = (textAtPath(ac, "ChargeIndicator", "Indicator") ?? "false").trim().toLowerCase();
+    const indTxt = (textAtPath(ac, "ChargeIndicator", "Indicator") ?? "").trim();
+    if (!/^(?:true|false|1|0)$/.test(indTxt)) continue; // weder Nachlass noch Zuschlag, das meldet CII-SR-463
     const istZuschlag = indTxt === "true" || indTxt === "1";
     const amtNode = childByLocal(ac, "ActualAmount");
     const amt = leseBetragFeld(amtNode, `${kontext}/ActualAmount`, ungueltige);
@@ -282,7 +289,7 @@ function fremdforderungen(root: XmlNode, waehrung:string|null) {
   const typ=textAtPath(root,"CustomizationID")?.trim()??"";
   if(root.localName!=="Invoice"||!/^urn:cen\.eu:en16931:2017#compliant#urn:xeinkauf\.de:kosit:xrechnung_(3\.\d+)#conformant#urn:xeinkauf\.de:kosit:extension:xrechnung_\1$/.test(typ))return null;
   let summe=0;
-  const fehler:number[]=[];
+  const fehler:{zeile:number;regel:string}[]=[];
   for(const g of childrenByLocal(root,"PrepaidPayment")){
     const felder=childrenByLocal(g,"PaidAmount");
     const f=felder[0];
@@ -293,7 +300,8 @@ function fremdforderungen(root: XmlNode, waehrung:string|null) {
       || felder.length!==1 || !wert || wert.hatMehrAlsZweiNachkommastellen
       || !Number.isSafeInteger(wert.cents) || !Number.isSafeInteger(summe+wert.cents)
       || !waehrung || f?.attrs.currencyID!==waehrung) {
-      fehler.push(g.line);
+      fehler.push({ zeile:g.line, regel: !textAtPath(g,"ID")?.trim() ? "BR-DEX-10" : !textAtPath(g,"InstructionID")?.trim() ? "BR-DEX-12" : !f?.text.trim() ? "BR-DEX-11"
+        : !wert ? "cvc-datatype-valid" : f.attrs.currencyID!==waehrung ? "BR-DEX-14" : wert.hatMehrAlsZweiNachkommastellen || (f.text.trim().split(".")[1]?.length??0)>2 ? "BR-DEX-13" : "cvc-complex-type" });
       continue;
     }
     summe+=wert.cents;
@@ -307,8 +315,11 @@ export function erwarteterZahlbetrag(s:MonetaryTotals) {
   if(s.bruttoSummeCent===null || s.fremd?.fehler.length)return null;
   return s.bruttoSummeCent-(s.vorausbezahltCent??0)+(s.rundungsbetragCent??0)+(s.fremd?.summe??0);
 }
-function ohneSchema(node?:XmlNode) {
-  return !!node?.text?.trim()&&!node.attrs.schemeID?.trim();
+/** Fehlt ein Beteiligter ganz, ist das der Befund, nicht jede einzelne Angabe darin. */
+const ohneInhalt = (beteiligter: XmlNode | undefined) => !beteiligter?.children.length;
+/** In UBL fragt BR-62 nur, ob das Attribut da ist; ein leeres meldet die Codeliste. */
+function ohneSchema(node:XmlNode|undefined, leerGilt=false) {
+  return !!node?.text?.trim()&&(leerGilt ? node.attrs.schemeID===undefined : !node.attrs.schemeID?.trim());
 }
 
 function extractUbl(root: XmlNode, isCreditNote: boolean): NormalizedInvoice {
@@ -370,7 +381,8 @@ function extractUbl(root: XmlNode, isCreditNote: boolean): NormalizedInvoice {
 
   // Verkäufer & Käufer
   const sellerParty = pathByLocal(root, "AccountingSupplierParty", "Party");
-  const verkaeuferName = textAtPath(sellerParty, "PartyLegalEntity", "RegistrationName");
+  const firma = (party: XmlNode | undefined) => childrenByLocal(party, "PartyLegalEntity").map((p) => textAtPath(p, "RegistrationName")).find((n) => n?.trim()) ?? null;
+  const verkaeuferName = firma(sellerParty);
   const kontakt = childByLocal(sellerParty,"Contact");
   const ungueltigeUblBelege = childrenByLocal(root,"AdditionalDocumentReference").filter(ref=>{
     // UBL-SR-43 gilt im Kopf. Ohne Objekttyp 130 (bei Gutschriften
@@ -391,7 +403,7 @@ function extractUbl(root: XmlNode, isCreditNote: boolean): NormalizedInvoice {
   }
 
   const buyerParty = pathByLocal(root, "AccountingCustomerParty", "Party");
-  const kaeuferName = textAtPath(buyerParty, "PartyLegalEntity", "RegistrationName");
+  const kaeuferName = firma(buyerParty);
   const kaeuferUstId = textAtPath(buyerParty, "PartyTaxScheme", "CompanyID");
 
   // Lieferung & Abrechnungszeitraum
@@ -493,12 +505,14 @@ function extractUbl(root: XmlNode, isCreditNote: boolean): NormalizedInvoice {
   return {
     syntax: isCreditNote ? "UBL_CREDIT_NOTE" : "UBL_INVOICE",
     kopf: {
-      verkaeuferSchemaFehlt:ohneSchema(childByLocal(sellerParty,"EndpointID")),
-      kaeuferSchemaFehlt:ohneSchema(childByLocal(buyerParty,"EndpointID")),
-      verkaeuferAdresse: !!textAtPath(sellerParty,"EndpointID")?.trim(),
-      kaeuferAdresse: !!textAtPath(buyerParty,"EndpointID")?.trim(),
-      zahlung: !!textAtPath(root,"PaymentMeans","PaymentMeansCode")?.trim(),
-      kontakt: ["Name","Telephone","ElectronicMail"].every(k=>!!textAtPath(kontakt,k)?.trim()),
+      summen:!!childByLocal(root,"LegalMonetaryTotal"),
+      datumFalschGeschrieben:false,
+      verkaeuferSchemaFehlt:ohneSchema(childByLocal(sellerParty,"EndpointID"),true),
+      kaeuferSchemaFehlt:ohneSchema(childByLocal(buyerParty,"EndpointID"),true),
+      verkaeuferAdresse: ohneInhalt(sellerParty) || !!textAtPath(sellerParty,"EndpointID")?.trim(),
+      kaeuferAdresse: ohneInhalt(buyerParty) || !!textAtPath(buyerParty,"EndpointID")?.trim(),
+      zahlung: !!childByLocal(root,"PaymentMeans"),
+      kontaktFehlt: !kontakt ? ["gruppe"] : ([["name","Name"],["telefon","Telephone"],["email","ElectronicMail"]] as const).filter(([,k])=>!textAtPath(kontakt,k)?.trim()).map(([was])=>was),
       ungueltigeUblBelege,
     },
     wurzelZeile: root.line,
@@ -752,14 +766,15 @@ function extractCii(root: XmlNode): NormalizedInvoice {
   return {
     syntax: "CII",
     kopf: {
+      summen:!!hms,
+      datumFalschGeschrieben:ausgabeDatum?.attrs.format==="102"&&!/^\d{8}$/.test(rohDatum??""),
       verkaeuferSchemaFehlt:ohneSchema(pathByLocal(seller,"URIUniversalCommunication","URIID")),
       kaeuferSchemaFehlt:ohneSchema(pathByLocal(buyer,"URIUniversalCommunication","URIID")),
-      verkaeuferAdresse: !!textAtPath(seller,"URIUniversalCommunication","URIID")?.trim(),
-      kaeuferAdresse: !!textAtPath(buyer,"URIUniversalCommunication","URIID")?.trim(),
-      zahlung: !!textAtPath(settlement,"SpecifiedTradeSettlementPaymentMeans","TypeCode")?.trim(),
-      kontakt: !!(textAtPath(seller,"DefinedTradeContact","PersonName")?.trim() || textAtPath(seller,"DefinedTradeContact","DepartmentName")?.trim())
-        && !!textAtPath(seller,"DefinedTradeContact","TelephoneUniversalCommunication","CompleteNumber")?.trim()
-        && !!textAtPath(seller,"DefinedTradeContact","EmailURIUniversalCommunication","URIID")?.trim(),
+      verkaeuferAdresse: ohneInhalt(seller) || !!textAtPath(seller,"URIUniversalCommunication","URIID")?.trim(),
+      kaeuferAdresse: ohneInhalt(buyer) || !!textAtPath(buyer,"URIUniversalCommunication","URIID")?.trim(),
+      zahlung: !!childByLocal(settlement,"SpecifiedTradeSettlementPaymentMeans"),
+      kontaktFehlt: ohneInhalt(seller) ? [] : !childByLocal(seller,"DefinedTradeContact") ? ["gruppe"] : ([["name",["PersonName"]],["telefon",["TelephoneUniversalCommunication","CompleteNumber"]],["email",["EmailURIUniversalCommunication","URIID"]]] as const)
+        .filter(([was,pfad])=>!textAtPath(seller,"DefinedTradeContact",...pfad)?.trim() && !(was==="name" && textAtPath(seller,"DefinedTradeContact","DepartmentName")?.trim())).map(([was])=>was),
       ungueltigeUblBelege: [],
     },
     wurzelZeile: root.line,
