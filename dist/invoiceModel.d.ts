@@ -6,6 +6,8 @@ import { type XmlNode } from "./xml.js";
 export type InvoiceSyntax = "UBL_INVOICE" | "UBL_CREDIT_NOTE" | "CII";
 export interface AllowanceChargeEntry {
     istZuschlag: boolean;
+    /** Fracht und Verpackung aus SpecifiedLogisticsServiceCharge, nur in ZUGFeRD EXTENDED. */
+    fracht?: true;
     betragCent: number;
     betragScaled: bigint;
     betragRaw: string;
@@ -102,6 +104,16 @@ export interface MonetaryTotals {
         zeile: number;
     }>;
 }
+/**
+ * Um wie viele Cent eine Summe von der Rechnung abweichen darf. Nur das Profil ZUGFeRD EXTENDED lässt etwas zu, einen Cent je Posten
+ * (BR-FXEXT-CO-10 bis CO-13 und CO-15). In EN 16931 und XRechnung ist alles 0.
+ */
+export interface Spielraum {
+    positionen: number;
+    nachlaesse: number;
+    zuschlaege: number;
+    gesamt: number;
+}
 export interface NormalizedInvoice {
     syntax: InvoiceSyntax;
     wurzelZeile: number;
@@ -135,6 +147,8 @@ export interface NormalizedInvoice {
     verkaeuferSteuernummer: string | null;
     verkaeuferLand: string | null;
     steuervertreterUstId: string | null;
+    /** Ein Feld für die Nummer steht da, ist aber leer: Das zählt für die amtliche Regel, nicht für § 14 UStG. */
+    verkaeuferSteuernummerLeer: boolean;
     kaeuferName: string | null;
     kaeuferUstId: string | null;
     notizen: NoteEntry[];
@@ -145,13 +159,24 @@ export interface NormalizedInvoice {
     steuerAufschluesselung: TaxSubtotalEntry[];
     positionen: InvoiceLineEntry[];
     summen: MonetaryTotals;
+    spielraum: Spielraum;
 }
 /** BR-CO-16 im Kern, BR-DEX-09 bei der XRechnung-Extension. Keine
  * Teilrechnung aus beschädigten oder nicht lesbaren Fremdforderungen. */
 export declare function erwarteterZahlbetrag(s: MonetaryTotals): number | null;
-/** ZUGFeRD EXTENDED kennt Angaben über die EN 16931 hinaus, zum Beispiel Versandkosten als eigene Gruppe. */
+/** ZUGFeRD EXTENDED kennt Angaben über die EN 16931 hinaus, zum Beispiel Versandkosten als eigene Gruppe. „extended-ctc-fr“ ist die französische Fassung: derselbe Aufbau, eigene Zusatzregeln. */
 export declare function istExtended(profil: string | null): boolean;
-/** Gruppen- und Infozeilen in ZUGFeRD EXTENDED gliedern die Rechnung, ihr Betrag zählt nicht mit. */
+/** ZUGFeRD BASIC kennt weniger Felder als die EN 16931 und hat ein eigenes Schema. */
+export declare function istBasic(profil: string | null): boolean;
+/**
+ * Der Steuerbetrag, den eine Zeile der Aufschlüsselung haben müsste, und um wie viele Cent sie davon abweichen darf, bevor ein Befund erscheint:
+ * einer, in EXTENDED beim Regelsteuersatz eine kleinste Geldeinheit je Posten derselben Kategorie und desselben Satzes (BR-FXEXT-S-09b).
+ */
+export declare function steuerErwartet(inv: NormalizedInvoice, zeile: TaxSubtotalEntry, basisCent: number, satzScaled: bigint): {
+    cent: number;
+    spielraum: number;
+};
+/** Gruppen- und Infozeilen in ZUGFeRD EXTENDED gliedern die Rechnung, ihr Betrag zählt nicht mit. Das gilt auch für unbekannte und leere Zeilenarten; ein kleingeschriebenes „detail“ ist nur ein Schreibfehler. */
 export declare function istGliederungszeile(position: XmlNode): boolean;
 /** Erkennt UBL 2.1 (Invoice / CreditNote) oder UN/CEFACT CII anhand des Wurzelelements und extrahiert das Modell. */
 export declare function extractInvoiceModel(root: XmlNode): NormalizedInvoice;

@@ -114,12 +114,14 @@ export function checkAnlagenEinbettung(input) {
                     ? "ram:AdditionalReferencedDocument"
                     : "cac:AdditionalDocumentReference");
             // Prüfe, ob eine im XML ohne Base64 referenzierte Datei im hybriden PDF/A-3 als /Filespec eingebettet liegt
-            const passenderPdfAnhang = a.base64Gueltig !== false && !a.hatEingebettetesObjekt && pdfZusatzDateien.length
+            const zugeordnet = a.base64Gueltig !== false && pdfZusatzDateien.length
                 ? zugeordnetePdfDatei(a, pdfZusatzDateien)
                 : undefined;
-            if (passenderPdfAnhang) {
-                verbrauchtePdfNamen.add(passenderPdfAnhang.dateiname);
+            if (zugeordnet) {
+                verbrauchtePdfNamen.add(zugeordnet.dateiname);
             }
+            // Steckt die Datei schon im XML, ist die gleiche im PDF nur die Kopie zum Öffnen.
+            const passenderPdfAnhang = a.hatEingebettetesObjekt ? undefined : zugeordnet;
             const istEingebettet = (a.hatEingebettetesObjekt && a.base64Gueltig !== false) || Boolean(passenderPdfAnhang);
             const groesseBytes = a.hatEingebettetesObjekt
                 ? (a.decodierteBytes ?? null)

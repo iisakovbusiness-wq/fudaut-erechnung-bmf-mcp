@@ -12,7 +12,7 @@
 import { type ValidationSeverity } from "./bmf2026.js";
 import { erwarteterZahlbetrag, extractInvoiceModel } from "./invoiceModel.js";
 import { centsAlsDeutsch } from "./math.js";
-import { RECHNUNGSNAMEN, findeRechnungsXml, inspectPdfContainer } from "./pdfContainer.js";
+import { RECHNUNGSNAMEN, findeRechnungsXml, inspectPdfContainer, ohneRechnungsXml } from "./pdfContainer.js";
 import { type XmlNode, XmlParseError, descendantsByLocal, parseXmlDocument } from "./xml.js";
 
 export interface XmpFinding {
@@ -65,7 +65,7 @@ const PDFA_PROP_NS = "http://www.aiim.org/pdfa/ns/property#";
 
 const ZUGFERD_SCHEMAS: Record<string, { name: string; erlaubteVersionen: string[] }> = {
   "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#": {
-    name: "Factur-X 1.0 / ZUGFeRD 2.1.1-2.3",
+    name: "Factur-X 1.0, ZUGFeRD ab 2.1",
     erlaubteVersionen: ["1.0"],
   },
   "urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#": {
@@ -145,6 +145,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
   let hatAfArray: boolean | null = null;
   let dateinamenImPdf: string[] = [];
   let gewoehnlich = false; // PDF ohne Rechnungsdatei und ohne ZUGFeRD-Kennung: Regeln für hybride Rechnungen passen darauf nicht
+  let verdeckt = false; // Geschützt oder unvollständig: Was dann nicht zu finden ist, muss nicht fehlen
   const eingabeTyp: "PDF" | "XMP_XML" = input.pdfBytes ? "PDF" : "XMP_XML";
 
   if (input.pdfBytes) {
@@ -183,6 +184,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
 
     hatGtsPdfa1 = pdf.hatGtsPdfa1;
     hatAfArray = pdf.hatAfArray;
+    verdeckt = pdf.geschuetzt || pdf.unvollstaendig;
     dateinamenImPdf = pdf.anhaenge.map((a) => a.dateiname);
 
     for (const w of pdf.warnungen) {
@@ -194,7 +196,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
     const xmlAnhang = findeRechnungsXml(pdf.anhaenge);
     gewoehnlich = !xmlAnhang && !embeddedXmlRaw && !/urn:(?:factur-x|zugferd|ferd):pdfa/.test(xmpRaw ?? "");
 
-    if (!gewoehnlich && !pdf.hatGtsPdfa1) {
+    if (!gewoehnlich && !pdf.unvollstaendig && !pdf.hatGtsPdfa1) {
       befunde.push({
         stufe: "warnung",
         code: "PDFA3_OUTPUT_INTENT_FEHLT",
@@ -203,7 +205,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
         meldung: "PDF enthält keinen /GTS_PDFA1 OutputIntent für die Langzeitarchivierung nach ISO 19005-3.",
       });
     }
-    if (!gewoehnlich && !pdf.hatAfArray) {
+    if (!gewoehnlich && !pdf.unvollstaendig && !pdf.hatAfArray) {
       befunde.push({
         stufe: "warnung",
         code: "PDFA3_AF_EINTRAG_FEHLT",
@@ -213,14 +215,14 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
       });
     }
 
+    if (xmlAnhang && pdf.unvollstaendig) {
+      befunde.push({ stufe: "fehler", code: "PDFA3_UNVOLLSTAENDIG", feld: "PDF", zeile: 1, meldung: "Das PDF ist unvollständig oder beschädigt, die Rechnungsdaten darin sind aber lesbar. Laden Sie es noch einmal herunter oder fordern Sie es neu an." });
+    }
+    if (xmlAnhang && pdf.geschuetzt) {
+      befunde.push({ stufe: "warnung", code: "PDFA3_VERSCHLUESSELT", feld: "PDF/Encrypt", zeile: 1, meldung: "Das PDF ist geschützt. PDF/A-3 lässt keine Verschlüsselung zu, speichern Sie es ohne Schutz." });
+    }
     if (!xmlAnhang) {
-      befunde.push({
-        stufe: "fehler",
-        code: "PDFA3_EMBEDDED_XML_FEHLT",
-        feld: "PDF/EmbeddedFiles",
-        zeile: 1,
-        meldung: "Im PDF steckt keine Rechnungsdatei (factur-x.xml, xrechnung.xml oder zugferd-invoice.xml). Ein gewöhnliches PDF gilt umsatzsteuerlich nicht als E-Rechnung.",
-      });
+      befunde.push({ stufe: "fehler", zeile: 1, ...ohneRechnungsXml(pdf) });
     } else if (!embeddedXmlRaw) {
       embeddedXmlRaw = xmlAnhang.inhaltUtf8;
       if (!xmlAnhang.afRelationship) {
@@ -255,7 +257,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
   let extensionSchemaDeklariert = false;
   const deklarierteProperties = new Set<string>();
 
-  if (gewoehnlich) xmpRaw = null;
+  if (gewoehnlich || (verdeckt && !xmpRaw?.trim())) xmpRaw = null;
   else if (!xmpRaw || !xmpRaw.trim()) {
     befunde.push({
       stufe: "fehler",
@@ -432,7 +434,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
       }
     } catch (err) {
       const line = err instanceof XmlParseError ? err.line : 1;
-      befunde.push({
+      if (!verdeckt) befunde.push({
         stufe: "fehler",
         code: "PDFA3_XMP_XML_DEFEKT",
         feld: "XMP",

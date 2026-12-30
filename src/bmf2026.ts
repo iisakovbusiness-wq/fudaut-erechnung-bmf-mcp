@@ -1,6 +1,6 @@
 /**
  * Browser-Prüfer 1: checkBmf2026Erechnung
- * Prüft XRechnung 3.0 und ZUGFeRD 2.3 (UBL 2.1 & UN/CEFACT CII, optional direkt aus PDF/A-3) auf:
+ * Prüft XRechnung 3.0 und ZUGFeRD 2.6 (UBL 2.1 & UN/CEFACT CII, optional direkt aus PDF/A-3) auf:
  * - EN 16931 Kern-Arithmetik (BT-106, BT-109, BT-110, BT-112, BT-115, BR-CO-10..16, BR-S-08/09)
  * - BMF-Schreiben vom 15.10.2026: Baugewerbe-Abschlags- & Schlussrechnungen (BT-113 Vorauszahlung,
  *   Details in BT-22 oder ausdrücklich referenzierter eingebetteter Anhang), Leistungsbeschreibung (BT-153/BT-154
@@ -8,9 +8,10 @@
  * - Storno- und Gutschrifts-Typcodes (381 / 384 / 389) samt Bezugsrechnung (BT-25) und Vorzeichenlogik.
  */
 
-import { type NormalizedInvoice, extractInvoiceModel, erwarteterZahlbetrag } from "./invoiceModel.js";
-import { centsAlsDeutsch, centsAlsIso, prozentAufCent } from "./math.js";
-import { findeRechnungsXml, inspectPdfContainer, xmlText, type ExtractedPdfAttachment } from "./pdfContainer.js";
+import { fernesJahr } from "./aufbau.js";
+import { type NormalizedInvoice, extractInvoiceModel, erwarteterZahlbetrag, istBasic, istExtended, steuerErwartet } from "./invoiceModel.js";
+import { centsAlsDeutsch, centsAlsIso } from "./math.js";
+import { findeRechnungsXml, inspectPdfContainer, ohneRechnungsXml, xmlText, type ExtractedPdfAttachment } from "./pdfContainer.js";
 import { zugeordnetePdfDatei } from "./anlagenPruefer.js";
 import { type XmlNode, XmlParseError, parseXmlDocument } from "./xml.js";
 
@@ -55,6 +56,8 @@ export interface BmfCheckResult {
   befunde: BmfFinding[];
 }
 
+/** 0,5 Prozent in der Schreibweise von math.ts (acht Nachkommastellen) */
+const HALBES_PROZENT = BigInt(50_000_000);
 const VALID_TYPE_CODES = new Set([
   "326", // Teilrechnung / Partial invoice
   "380", // Handelsrechnung / Commercial invoice
@@ -187,7 +190,7 @@ export function validateInvoiceAgainstBmf2026(
   const ausgestellt = inv.ausstellungsdatum?.replace(/(?:Z|[+-]\d{2}:\d{2})$/, "") ?? null;
   if (!gueltigesDatum(ausgestellt)) {
     befunde.push({
-      stufe: inv.syntax === "CII" && /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(ausgestellt ?? "") ? "warnung" : "fehler",
+      stufe: (inv.syntax === "CII" ? /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/.test(ausgestellt ?? "") : fernesJahr(ausgestellt ?? "")) ? "warnung" : "fehler",
       code: "EN16931_BT2_UNGUELTIG",
       feld: "BT-2",
       zeile: inv.wurzelZeile,
@@ -222,22 +225,23 @@ export function validateInvoiceAgainstBmf2026(
     });
   }
   if (inv.positionen.length === 0) {
+    const nurGruppen = inv.spielraum.positionen > 0; // EXTENDED genügt irgendeine Zeile, auch eine Zwischensumme
     befunde.push({
-      stufe: "fehler",
+      stufe: nurGruppen ? "warnung" : "fehler",
       code: "EN16931_BR16_KEINE_POSITIONEN",
       feld: "BG-25",
       zeile: inv.wurzelZeile,
-      meldung: "Die Rechnung enthält keine Rechnungspositionen (BG-25, Regel BR-16).",
+      meldung: nurGruppen ? "Die Rechnung enthält nur Zwischensummen und Infozeilen, keine Rechnungsposition (BG-25)." : "Die Rechnung enthält keine Rechnungspositionen (BG-25, Regel BR-16).",
     });
   }
   // EN 16931 BR-06/07 und UBL-SR-43. Für die XRechnung 3.x kommen
   // die deutschen Pflichtgruppen und die beiden elektronischen Adressen hinzu.
   // Auszug aus der KoSIT-Konfiguration 3.0.2 vom 31.08.2026, kein Vollvalidator.
-  if (!inv.verkaeuferName?.trim()) befunde.push({
+  if (!inv.verkaeuferName) befunde.push({
     stufe:"fehler", code:"EN16931_BR06_VERKAEUFER", feld:"BT-27", zeile:inv.wurzelZeile,
     meldung:"Der vollständige Name des Verkäufers fehlt. Prüfen Sie den Firmennamen im Rechnungsprogramm (BR-06).",
   });
-  if (!inv.kaeuferName?.trim()) befunde.push({
+  if (!inv.kaeuferName) befunde.push({
     stufe:"fehler", code:"EN16931_BR07_KAEUFER", feld:"BT-44", zeile:inv.wurzelZeile,
     meldung:"Der vollständige Name des Käufers fehlt. Prüfen Sie die Stammdaten des Rechnungsempfängers (BR-07).",
   });
@@ -253,7 +257,8 @@ export function validateInvoiceAgainstBmf2026(
     stufe:"fehler", code:"UBL_SR43_BELEG", feld:"BG-24", zeile,
     meldung:"Prüfen Sie Dokumenttyp und ID-Schema der Referenz. Bei einer gewöhnlichen UBL-Anlage entfallen beide Angaben (UBL-SR-43).",
   });
-  if (/(?:^|:)xrechnung_3\.\d+(?:\.\d+)?(?:$|#)/i.test(inv.profilId??"")) {
+  const xr = /(?:^|:)xrechnung_3\.\d+(?:\.\d+)?(?:$|#)/i.test(inv.profilId ?? "");
+  if (xr) {
     if (inv.geschaeftsprozessId === null) befunde.push({
       stufe:"fehler", code:"XR_BT23_PROZESS", feld:"BT-23", zeile:inv.wurzelZeile,
       meldung:"Die Kennung für den Geschäftsprozess fehlt. Prüfen Sie die Profileinstellungen des Exports.",
@@ -280,7 +285,8 @@ export function validateInvoiceAgainstBmf2026(
   const nichtSteuerbar = inv.steuerAufschluesselung.length > 0 && inv.steuerAufschluesselung.every((s) => s.kategorie === "O");
   if (!inv.verkaeuferUstId && !inv.verkaeuferSteuernummer && !inv.steuervertreterUstId && !nichtSteuerbar && (inv.verkaeuferLand ?? "DE") === "DE") {
     befunde.push({
-      stufe: "fehler",
+      // Die Regeln der EN 16931 fragen nur, ob ein Feld dafür da ist; erst die XRechnung verlangt einen Inhalt (BR-DE-16).
+      stufe: inv.verkaeuferSteuernummerLeer && !xr ? "warnung" : "fehler",
       code: "USTG_STEUERNUMMER_FEHLT",
       feld: "BT-31/BT-32",
       zeile: inv.wurzelZeile,
@@ -304,6 +310,21 @@ export function validateInvoiceAgainstBmf2026(
   const bt107 = s.nachlaesseSummeCent ?? 0;
   const bt108 = s.zuschlaegeSummeCent ?? 0;
   const bt113 = s.vorausbezahltCent ?? 0;
+  const extended = istExtended(inv.profilId), spielraum = inv.spielraum;
+  const weicht = (a: number, b: number, cent: number) => Math.abs(a - b) > cent;
+  /**
+   * Der Spielraum von EXTENDED, ein Cent je Posten, ist an der Grenze ungenau: Die amtliche Regel bildet die Summen als Gleitkommazahl und vergleicht sie dann auf alle Stellen.
+   * Aus 1163,40 wird dort 1163,4000000000000909…, ein Cent weniger im Rechnungskopf ist damit schon zu viel. toFixed(60) nennt genau diesen Wert.
+   */
+  const genau = (cent: number) => BigInt((cent / 100).toFixed(60).replace(".", "")), CENT = BigInt(10) ** BigInt(58);
+  const weichtSumme = (kopf: number, plus: number[], minus: number[], cent: number) => {
+    const summe = (betraege: number[]) => betraege.reduce((a, b) => a + b, 0), abstand = Math.abs(kopf - summe(plus) + summe(minus));
+    if (!cent || abstand !== cent) return abstand > cent;
+    const genauer = BigInt(kopf) * CENT - plus.reduce((a, b) => a + genau(b), BigInt(0)) + minus.reduce((a, b) => a + genau(b), BigInt(0));
+    return (genauer < BigInt(0) ? -genauer : genauer) > BigInt(cent) * CENT;
+  };
+  /** Das Profil EXTENDED führt dieselben Rechnungen unter eigener Nummer. */
+  const regel = (norm: string) => (extended ? `${norm}, im Profil EXTENDED BR-FXEXT-${norm.slice(3)}` : norm);
 
   if (!inv.kopf.summen) {
     befunde.push({ stufe: "fehler", code: "EN16931_SUMMEN_FEHLEN", feld: "BG-22", zeile: inv.wurzelZeile, meldung: `Die Gruppe mit den Rechnungssummen (BG-22) fehlt ganz${inv.syntax === "CII" ? " (BR-CO-15)" : ""}.` });
@@ -323,13 +344,13 @@ export function validateInvoiceAgainstBmf2026(
 
   // BR-CO-10: Summe der BT-131 == BT-106
   const berechneteBt106 = inv.positionen.reduce((acc, p) => acc + (p.zeilenNettoCent ?? 0), 0);
-  if (s.positionenNettoSummeCent !== null && berechneteBt106 !== s.positionenNettoSummeCent) {
+  if (s.positionenNettoSummeCent !== null && weichtSumme(s.positionenNettoSummeCent, [berechneteBt106], [], spielraum.positionen)) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_10_BT106_SUMME",
       feld: "BT-106",
       zeile: s.positionenNettoZeile,
-      meldung: `BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht von der Summe der Positionsnettobeträge BT-131 (${centsAlsDeutsch(berechneteBt106, waehrung)}) ab (BR-CO-10).`,
+      meldung: `BT-106 (${centsAlsDeutsch(s.positionenNettoSummeCent, waehrung)}) weicht von der Summe der Positionsnettobeträge BT-131 (${centsAlsDeutsch(berechneteBt106, waehrung)}) ab (${regel("BR-CO-10")}).`,
     });
   }
 
@@ -357,40 +378,42 @@ export function validateInvoiceAgainstBmf2026(
   }
   // Die Summe fehlt zusammen mit den Einzelbeträgen oder stimmt mit ihnen überein, etwas Drittes lässt die Norm nicht zu.
   const summeBg20 = inv.dokumentNachlaesse.reduce((a, x) => a + x.betragCent, 0);
-  if (s.nachlaesseSummeCent === null ? inv.kopf.summen && inv.dokumentNachlaesse.length > 0 : summeBg20 !== s.nachlaesseSummeCent) {
+  if (s.nachlaesseSummeCent === null ? inv.kopf.summen && inv.dokumentNachlaesse.length > 0 : weichtSumme(s.nachlaesseSummeCent, [summeBg20], [], spielraum.nachlaesse)) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_11_BT107_SUMME",
       feld: "BT-107",
       zeile: s.nachlaesseSummeCent === null ? inv.dokumentNachlaesse[0]!.zeile : s.nachlaesseZeile,
       meldung: s.nachlaesseSummeCent === null
-        ? `Die Rechnung enthält Nachlässe über ${centsAlsDeutsch(summeBg20, waehrung)}, ihre Summe fehlt in BT-107 (BR-CO-11).`
-        : `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein (BR-CO-11).`,
+        ? `Die Rechnung enthält Nachlässe über ${centsAlsDeutsch(summeBg20, waehrung)}, ihre Summe fehlt in BT-107 (${regel("BR-CO-11")}).`
+        : `BT-107 (${centsAlsDeutsch(s.nachlaesseSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-20-Nachlässe (${centsAlsDeutsch(summeBg20, waehrung)}) überein (${regel("BR-CO-11")}).`,
     });
   }
-  const summeBg21 = inv.dokumentZuschlaege.reduce((a, x) => a + x.betragCent, 0);
-  if (s.zuschlaegeSummeCent === null ? inv.kopf.summen && inv.dokumentZuschlaege.length > 0 : summeBg21 !== s.zuschlaegeSummeCent) {
+  const summeBg21 = inv.dokumentZuschlaege.reduce((a, x) => a + x.betragCent, 0), fracht = inv.dokumentZuschlaege.reduce((a, x) => a + (x.fracht ? x.betragCent : 0), 0);
+  // Steht nur Fracht in der Rechnung, darf ihre Summe in EXTENDED fehlen.
+  if (s.zuschlaegeSummeCent === null ? inv.kopf.summen && inv.dokumentZuschlaege.some((z) => !z.fracht) : weichtSumme(s.zuschlaegeSummeCent, [summeBg21 - fracht, fracht], [], spielraum.zuschlaege)) {
     befunde.push({
       stufe: "fehler",
       code: "EN16931_BR_CO_12_BT108_SUMME",
       feld: "BT-108",
       zeile: s.zuschlaegeSummeCent === null ? inv.dokumentZuschlaege[0]!.zeile : s.zuschlaegeZeile,
       meldung: s.zuschlaegeSummeCent === null
-        ? `Die Rechnung enthält Zuschläge über ${centsAlsDeutsch(summeBg21, waehrung)}, ihre Summe fehlt in BT-108 (BR-CO-12).`
-        : `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein (BR-CO-12).`,
+        ? `Die Rechnung enthält Zuschläge über ${centsAlsDeutsch(summeBg21, waehrung)}, ihre Summe fehlt in BT-108 (${regel("BR-CO-12")}).`
+        : `BT-108 (${centsAlsDeutsch(s.zuschlaegeSummeCent, waehrung)}) stimmt nicht mit der Summe der BG-21-Zuschläge (${centsAlsDeutsch(summeBg21, waehrung)}) überein (${regel("BR-CO-12")}).`,
     });
   }
 
   // BR-CO-13: BT-109 == BT-106 - BT-107 + BT-108
   if (s.positionenNettoSummeCent !== null && s.steuerbasisSummeCent !== null) {
-    const erwartetBt109 = s.positionenNettoSummeCent - bt107 + bt108;
-    if (erwartetBt109 !== s.steuerbasisSummeCent) {
+    // EXTENDED rechnet mit den einzelnen Beträgen statt mit ihren Summen.
+    const erwartetBt109 = extended ? berechneteBt106 - summeBg20 + summeBg21 : s.positionenNettoSummeCent - bt107 + bt108;
+    if (extended ? weichtSumme(s.steuerbasisSummeCent, [berechneteBt106, summeBg21 - fracht, fracht], [summeBg20], spielraum.gesamt) : weicht(erwartetBt109, s.steuerbasisSummeCent, spielraum.gesamt)) {
       befunde.push({
         stufe: "fehler",
         code: "EN16931_BR_CO_13_BT109_ARITHMETIK",
         feld: "BT-109",
         zeile: s.steuerbasisZeile,
-        meldung: `BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) entspricht nicht BT-106 minus BT-107 plus BT-108: ${centsAlsDeutsch(erwartetBt109, waehrung)} (BR-CO-13).`,
+        meldung: `BT-109 (${centsAlsDeutsch(s.steuerbasisSummeCent, waehrung)}) entspricht nicht ${extended ? "den Positionen minus Nachlässen plus Zuschlägen" : "BT-106 minus BT-107 plus BT-108"}: ${centsAlsDeutsch(erwartetBt109, waehrung)} (${regel("BR-CO-13")}).`,
       });
     }
   }
@@ -409,18 +432,23 @@ export function validateInvoiceAgainstBmf2026(
   }
   for (const st of inv.steuerAufschluesselung) {
     if (st.basisCent !== null && st.steuerCent !== null && st.satzScaled !== null) {
-      const erwartetSteuer = prozentAufCent(st.basisCent, st.satzScaled);
-      const diff = Math.abs(erwartetSteuer - st.steuerCent), ohneVorzeichen = Math.abs(Math.abs(erwartetSteuer) - Math.abs(st.steuerCent));
-      // BR-CO-17 lässt Abweichungen unter einem Euro zu und vergleicht ohne Vorzeichen. In CII geht dort auch genau ein Euro durch, nur bei S fällt er auf (BR-S-09), und bei IGIC und IPSI rechnet das Programm gar nicht nach.
+      const { cent: erwartetSteuer, spielraum: erlaubt } = steuerErwartet(inv, st, st.basisCent, st.satzScaled);
+      const diff = Math.abs(erwartetSteuer - st.steuerCent), ohneVorzeichen = Math.abs((st.satzScaled < BigInt(0) ? -1 : 1) * Math.abs(erwartetSteuer) - Math.abs(st.steuerCent));
+      // BR-CO-17 lässt Abweichungen unter einem Euro zu und vergleicht ohne Vorzeichen. In CII geht dort auch genau ein Euro durch, nur bei S fällt er auf (BR-S-09), und bei IGIC und IPSI rechnet nur ZUGFeRD BASIC nach.
       const cii = inv.syntax === "CII", kanaren = st.kategorie === "L" || st.kategorie === "M", genauEiner = cii && ohneVorzeichen === 100;
-      const regel = cii && kanaren ? (st.kategorie === "L" ? "BR-AF-09" : "BR-AG-09") : genauEiner && st.kategorie === "S" ? "BR-S-09" : "BR-CO-17";
-      if (diff > 1) {
+      const nachgerechnet = !extended && !(cii && kanaren && !istBasic(inv.profilId));
+      // BR-CO-17 rundet den Satz auf ganze Prozent. Wird er dabei 0, muss auch der Steuerbetrag gerundet 0 sein, selbst wenn er richtig gerechnet ist.
+      const nullsatz = st.satzScaled >= -HALBES_PROZENT && st.satzScaled < HALBES_PROZENT, zuKlein = nachgerechnet && nullsatz && (st.steuerCent < -50 || st.steuerCent >= 50);
+      const nummer = cii && kanaren && !istBasic(inv.profilId) ? (st.kategorie === "L" ? (extended ? "BR-IG-09" : "BR-AF-09") : extended ? "BR-IP-09" : "BR-AG-09") : st.kategorie === "S" && (genauEiner || (nullsatz && !zuKlein)) ? "BR-S-09" : "BR-CO-17";
+      // EXTENDED ist beim Regelsteuersatz strenger: ein Cent je Posten der Gruppe, mindestens einer. Bei den übrigen Kategorien rechnet es nicht nach.
+      const streng = extended && st.kategorie === "S";
+      if (diff > erlaubt || zuKlein) {
         befunde.push({
-          stufe: ohneVorzeichen >= 100 && !(cii && kanaren) && !(genauEiner && st.kategorie !== "S") ? "fehler" : "warnung",
+          stufe: streng || zuKlein || (nachgerechnet && !(cii && kanaren && nullsatz) && ohneVorzeichen >= 100 && !(genauEiner && st.kategorie !== "S")) ? "fehler" : "warnung",
           code: "EN16931_STEUERBETRAG_RECHENFEHLER",
           feld: "BT-117",
           zeile: st.zeile,
-          meldung: `Steuerbetrag BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} vom rechnerischen Steuerbetrag (${centsAlsDeutsch(erwartetSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (${regel}).`,
+          meldung: diff <= erlaubt ? `Der Steuersatz liegt unter 0,5 %. Das Prüfprogramm rundet ihn auf 0 und lehnt den Steuerbetrag BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) deshalb ab (BR-CO-17).` : `Steuerbetrag BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} vom rechnerischen Steuerbetrag (${centsAlsDeutsch(erwartetSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (${streng ? "BR-S-09, im Profil EXTENDED BR-FXEXT-S-09b" : nummer}).`,
         });
       }
     }
@@ -429,14 +457,14 @@ export function validateInvoiceAgainstBmf2026(
   // BR-CO-15: BT-112 == BT-109 + BT-110
   if (s.steuerbasisSummeCent !== null && s.bruttoSummeCent !== null) {
     const erwartetBt112 = s.steuerbasisSummeCent + bt110;
-    if (erwartetBt112 !== s.bruttoSummeCent) {
+    if (weicht(erwartetBt112, s.bruttoSummeCent, s.steuerSummeCent === null ? 0 : spielraum.gesamt)) {
       befunde.push({
         // In CII lässt das amtliche Programm auch Brutto gleich Netto durchgehen, selbst wenn eine Steuer ausgewiesen ist.
-        stufe: inv.syntax === "CII" && s.bruttoSummeCent === s.steuerbasisSummeCent ? "warnung" : "fehler",
+        stufe: inv.syntax === "CII" && !extended && s.bruttoSummeCent === s.steuerbasisSummeCent ? "warnung" : "fehler",
         code: "EN16931_BR_CO_15_BT112_BRUTTO",
         feld: "BT-112",
         zeile: s.bruttoZeile,
-        meldung: `Bruttogesamtbetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) entspricht nicht BT-109 plus BT-110: ${centsAlsDeutsch(erwartetBt112, waehrung)} (BR-CO-15).`,
+        meldung: `Bruttogesamtbetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) entspricht nicht BT-109 plus BT-110: ${centsAlsDeutsch(erwartetBt112, waehrung)} (${regel("BR-CO-15")}).`,
       });
     }
   }
@@ -447,13 +475,14 @@ export function validateInvoiceAgainstBmf2026(
   });
   const erwartetBt115=erwarteterZahlbetrag(s);
   if (erwartetBt115!==null && s.zahlbetragCent!==null && erwartetBt115!==s.zahlbetragCent) {
-    const erweiterung=s.fremd?(" plus Fremdforderungen "+centsAlsDeutsch(s.fremd.summe,waehrung)):"";
+    const dex=Boolean(s.fremd)&&!extended;
+    const erweiterung=s.fremd?((extended?" plus Beträge für Dritte ":" plus Fremdforderungen ")+centsAlsDeutsch(s.fremd.summe,waehrung)):"";
     befunde.push({
       stufe:"fehler",
-      code:s.fremd?"XR_DEX09_ZAHLBETRAG":"EN16931_BR_CO_16_BT115_ZAHLBETRAG",
+      code:dex?"XR_DEX09_ZAHLBETRAG":"EN16931_BR_CO_16_BT115_ZAHLBETRAG",
       feld:"BT-115",
       zeile:s.zahlbetragZeile,
-      meldung:`Der Zahlbetrag BT-115 stimmt nicht. Bruttobetrag minus Zahlungen plus Rundung${erweiterung} ergibt ${centsAlsDeutsch(erwartetBt115,waehrung)}${s.fremd?"":" (BR-CO-16)"}.`,
+      meldung:`Der Zahlbetrag BT-115 stimmt nicht. Bruttobetrag minus Zahlungen plus Rundung${erweiterung} ergibt ${centsAlsDeutsch(erwartetBt115,waehrung)}${dex?"":` (${regel("BR-CO-16")})`}.`,
     });
   }
 
@@ -565,7 +594,15 @@ export function validateInvoiceAgainstBmf2026(
       });
     }
 
-    if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
+    if (extended && pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
+      befunde.push({
+        stufe: "hinweis",
+        code: "EXTENDED_PREIS_NEGATIV",
+        feld: "BT-146",
+        zeile: pos.zeile,
+        meldung: `Position "${pos.id}" hat einen negativen Netto-Einzelpreis (${pos.einzelpreisRaw}). Das Profil EXTENDED lässt das zu, EN 16931 und XRechnung lehnen es ab (BR-27).`,
+      });
+    } else if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
       befunde.push({
         stufe: "fehler",
         code: "EN16931_BR27_NETTOPREIS_NEGATIV",
@@ -642,10 +679,13 @@ export function nachSchwere<T extends { stufe: ValidationSeverity }>(befunde: re
   return [...befunde].sort((a, b) => rang[a.stufe] - rang[b.stufe]);
 }
 
+/** Die amtlichen Listen sind groß und kommen deshalb nach. Die Prüfseite holt sie vorab, damit sie auch ohne Netz prüfen kann. */
+export const ladePflichtangaben = () => import("./pflichtangaben.js");
+
 /** Ergänzt die Prüfung am XML-Baum: Aufbau, Pflichtangaben, Codelisten und Steueraufschlüsselung. */
 async function mitPflichtangaben(ergebnis: BmfCheckResult, root: XmlNode): Promise<BmfCheckResult> {
-  const { pruefePflichtangaben } = await import("./pflichtangaben.js"); // erst bei einer Prüfung laden, die amtlichen Listen sind groß
-  const befunde = nachSchwere([...ergebnis.befunde, ...pruefePflichtangaben(root, ergebnis.profilId, new Set(ergebnis.befunde.map((b) => b.code)))]);
+  const { pruefePflichtangaben } = await ladePflichtangaben();
+  const befunde = nachSchwere([...ergebnis.befunde, ...pruefePflichtangaben(root, ergebnis.profilId, new Map(ergebnis.befunde.map((b) => [b.code, b.stufe])))]);
   const zaehle = (stufe: ValidationSeverity) => befunde.filter((b) => b.stufe === stufe).length;
   return { ...ergebnis, ok: zaehle("fehler") === 0, fehlerAnzahl: zaehle("fehler"), warnungAnzahl: zaehle("warnung"), befunde };
 }
@@ -736,13 +776,8 @@ export async function checkBmf2026Erechnung(input: {
     pdfAnhaenge = pdfInfo.anhaenge;
     const rechnungsAnhang = findeRechnungsXml(pdfInfo.anhaenge);
     if (!rechnungsAnhang) {
-      return emptyBmfError(
-        quelleTyp,
-        "PDFA3_EMBEDDED_XML_FEHLT",
-        "PDF/EmbeddedFiles",
-        1,
-        "Im PDF steckt keine Rechnungsdatei (factur-x.xml, xrechnung.xml oder zugferd-invoice.xml). Ein gewöhnliches PDF gilt umsatzsteuerlich nicht als E-Rechnung.",
-      );
+      const { code, feld, meldung } = ohneRechnungsXml(pdfInfo);
+      return emptyBmfError(quelleTyp, code, feld, 1, meldung);
     }
     xmlContent = rechnungsAnhang.roh;
   }

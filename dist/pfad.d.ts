@@ -4,7 +4,10 @@
  *   //A/B          A in beliebiger Tiefe
  *   A/@x           Attribut
  *   .[B=X]         der Ausgangspunkt selbst, wenn die Bedingung gilt
- *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen
+ *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen.
+ *                  Bei Elementen zählen Leerraum am Rand und Groß- oder Kleinschreibung nicht, ein Attribut muss Zeichen für Zeichen stimmen
+ *   A[B==X]        wie A[B=X], aber Zeichen für Zeichen, auch bei Elementen
+ *   A[B?]          wie A[B], ein leeres B zählt mit
  *   A | B          beide Wege
  */
 import { type XmlNode } from "./xml.js";

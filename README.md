@@ -9,25 +9,34 @@ English | [Deutsch](#deutsch)
 
 ## How reliable is a result?
 
-The yardstick is the official validator from KoSIT, the public body behind XRechnung. An **error** from `check` is meant to match a rejection by that validator; in the test suite it does so in every case. The reverse does not hold: **no errors is not an official approval**, because this tool does not know every rule.
+The yardstick depends on the format:
+
+- XRechnung and other invoices under EN 16931: the official validator from KoSIT, the public body behind XRechnung.
+- The ZUGFeRD profiles BASIC and EXTENDED, which that validator does not cover: the rules of ZUGFeRD 2.6 (Factur-X 1.10.0, in force from 4 January 2027), run with the free [Mustang CLI](https://github.com/ZUGFeRD/mustangproject) 2.27.0.
+
+An **error** from `check` is meant to match a rejection by the program for that format; in the test suite it does so in every case. The reverse does not hold: **no errors is not an official approval**, because this tool does not know every rule.
 
 The test suite compares `check` with the official verdicts on 5,102 different invoices and credit notes (KoSIT validator 1.6.3, XRechnung configuration 3.0.2 of 31 August 2026). Almost all of them are variations of 14 basic invoices with details changed or removed.
 
 | Official verdict | Invoices | Result of `check` |
 |---|---:|---|
-| rejected | 2,596 | at least one error each |
-| rejected | 25 | no error, only a note or warning on the profile |
+| rejected | 2,597 | at least one error each |
+| rejected | 24 | no error, only a note or warning on the profile |
 | accepted | 2,481 | no errors |
 
-The 25 with a note or warning name a profile for which the official configuration has no scenario, or break its extra rules for clean vehicles (CVD).
+The 24 with a note or warning name a profile for which the official configuration has no scenario, or break its extra rules for clean vehicles (CVD).
 
-The test suite also checks the rule numbers: wherever the official report lists individual rules, every number that `check` gives for an error must be among them.
+A second set holds 2,195 more invoices, variations of six invoices of our own, most of them in the ZUGFeRD profiles EN 16931, BASIC and EXTENDED: 1,122 rejected, 1,073 accepted. `check` agrees on 2,190 of them. The other five are rejected, but `check` only gives a warning: they use codes that joined the EU code lists on 15 November 2026. ZUGFeRD 2.6 allows them, the KoSIT configuration does not yet.
 
-The public [ZUGFeRD sample collection](https://github.com/ZUGFeRD/corpus) contains 150 PDFs with invoice XML (checked on 24 December 2026). `check` finds the XML in all of them. 38 stop with an error that gives the reason: MINIMUM and BASIC WL (14) are not e-invoices under German VAT law, and the old ZUGFeRD 1.0 (24) is one only if both parties agreed on it. For 80 of the other 112 the official configuration has a scenario, and the verdicts match in all 80.
+A one-off comparison on 29 and 30 December 2026 covered more than 53,000 different altered invoices, more than 40,000 of them made from sample invoices by other authors. The gaps it revealed are closed, except for the rare cases listed in [`scripts/erechnung/README.md`](scripts/erechnung/README.md) (in German); 70 of these invoices still get a different result. A random sample of 4,036 other changes, drawn after the last correction, agreed in 4,032 cases. The other four are accepted invoices for which `check` reports an error.
 
-A **warning** goes beyond the official validator. Example: a final invoice deducts a part payment as a negative line. In its circular of 15 October 2026 the Federal Ministry of Finance accepts two other ways until 30 June 2030: the total in BT-113 with the details in the note BT-22, or an embedded attachment that the invoice refers to.
+The test suite also checks the rule numbers: wherever the report lists individual rules, the number that `check` gives for an error must be among them. ZUGFeRD 2.6 has numbers of its own in BASIC and EXTENDED. The test treats BR-FXEXT-…, BR-IG-… and BR-IP-… as the matching rules of EN 16931 and does not compare numbers for wrong codes (FX-SCH-…). The few exceptions are named in the [test](test/official-verdicts.test.mjs).
 
-**Not checked:** additional rules of Peppol BIS, ZUGFeRD EXTENDED and clean vehicle procurement (CVD), PDF/A conformance of the PDF itself, and whether the details are true. If you need an official result, run the [KoSIT validator](https://github.com/itplr-kosit/validator).
+The public [ZUGFeRD sample collection](https://github.com/ZUGFeRD/corpus) contains 150 PDFs with invoice XML (checked on 29 December 2026). `check` finds the XML in all of them. 38 stop with an error that gives the reason: MINIMUM and BASIC WL (14) are not e-invoices under German VAT law, and the old ZUGFeRD 1.0 (24) is one only if both parties agreed on it. Of the remaining 112 files, 80 have a scenario in the official configuration and 24 use BASIC or EXTENDED; the verdicts match in all 104. The KoSIT validator rejects the other eight without checking any rules: seven name XRechnung 1.2 or 2.1 (`check` gives a warning), one declares a wrong character encoding (`check` gives an error).
+
+Most **warnings** go beyond the official validator. Example: a final invoice deducts a part payment as a negative line. In its circular of 15 October 2026 the Federal Ministry of Finance accepts two other ways until 30 June 2030: the total in BT-113 with the details in the note BT-22, or an embedded attachment that the invoice refers to. Some warnings announce a rejection that `check` does not count as an error, such as an outdated XRechnung version or a code that the KoSIT configuration does not know yet. With `--strict`, warnings also give exit code 1.
+
+**Not checked:** additional rules of Peppol BIS, of the French version of EXTENDED and of clean vehicle procurement (CVD); ZUGFeRD's own, stricter rules for the EN 16931 profile; PDF/A conformance of the PDF itself; and whether the details are true. A few rare gaps are listed in [`scripts/erechnung/README.md`](scripts/erechnung/README.md) (in German). If you need an official result, run the [KoSIT validator](https://github.com/itplr-kosit/validator). It has no scenario for BASIC and EXTENDED, so use the Mustang CLI there.
 
 ## Command line
 
@@ -54,6 +63,9 @@ With several files, the highest code counts. `--json` prints the full result, `-
 
 What does a rule number such as BR-CO-10 mean? This reference explains every rule that can get an XRechnung rejected in one sentence. 55 codes have their own page with causes, the fix and an XML example:
 https://www.fudaut.com/en/e-rechnung-check/fehlercodes
+
+Which ZUGFeRD version and which profile does a file use? This page shows how to tell from the file name and the identifier, and compares all versions and profiles:
+https://www.fudaut.com/en/e-rechnung-check/zugferd-versionen
 
 ## MCP server
 
@@ -85,7 +97,7 @@ npm ci
 npm test
 ```
 
-The checks are in `src/`, sample invoices with fictional companies in `fixtures/`. [`scripts/erechnung/README.md`](scripts/erechnung/README.md) explains in German how to move to a new XRechnung release.
+The checks are in `src/`, sample invoices with fictional companies in `fixtures/`. [`scripts/erechnung/README.md`](scripts/erechnung/README.md) explains in German how to move to a new release of XRechnung or ZUGFeRD.
 
 Built and maintained by Ilia Isakov, [Fudaut](https://www.fudaut.com/en). For checks inside your own invoicing process:
 https://www.fudaut.com/en/e-rechnung-automatisieren
@@ -103,20 +115,33 @@ https://www.fudaut.com/de/e-rechnung-check
 npx -y github:iisakovbusiness-wq/fudaut-erechnung-bmf-mcp check rechnung.xml rechnung.pdf
 ```
 
-**So ist ein Ergebnis zu lesen:** Maßstab ist das amtliche Prüfprogramm der KoSIT, der Stelle hinter der XRechnung. Ein **Fehler** bei `check` soll einer Ablehnung durch das amtliche Programm entsprechen, im Testlauf ist das ausnahmslos so. Umgekehrt ist **„kein Fehler“ keine amtliche Annahme**, denn das Programm kennt nicht jede Regel. Der Testlauf vergleicht `check` mit den amtlichen Urteilen über 5.102 verschiedene Rechnungen und Gutschriften, fast alle Abwandlungen von 14 Grundrechnungen: 2.596 abgelehnte haben jeweils mindestens einen Fehler, 2.481 angenommene keinen. Bei 25 weiteren abgelehnten steht nur ein Hinweis oder eine Warnung: Für ihr Profil gibt es kein amtliches Prüfszenario, oder sie verletzen Zusatzregeln für saubere Fahrzeuge (CVD). Auch die Regelnummern sind geprüft: Nennt der amtliche Bericht einzelne Regeln, muss jede Nummer darunter sein, die `check` zu einem Fehler angibt.
+**So ist ein Ergebnis zu lesen:** Maßstab ist für die XRechnung und andere Rechnungen nach EN 16931 das amtliche Prüfprogramm der KoSIT, der Stelle hinter der XRechnung. Die ZUGFeRD-Profile BASIC und EXTENDED prüft dieses Programm nicht, dort zählen die Regeln von ZUGFeRD 2.6 (Factur-X 1.10.0, gültig ab 04.01.2027), ausgeführt mit der freien [Mustang-CLI](https://github.com/ZUGFeRD/mustangproject) 2.27.0. Ein **Fehler** bei `check` soll einer Ablehnung durch das zuständige Programm entsprechen, im Testlauf ist das ausnahmslos so. Umgekehrt ist **„kein Fehler“ keine amtliche Annahme**, denn `check` kennt nicht jede Regel.
 
-Eine **Warnung** geht darüber hinaus. Beispiel: Eine Schlussrechnung zieht eine Abschlagszahlung als Minusposition ab. Das BMF-Schreiben vom 15.10.2026 lässt bis zum 30.06.2030 zwei andere Wege gelten: die Summe in BT-113 mit den Einzelheiten in BT-22 oder einen eingebetteten Anhang, auf den die Rechnung hinweist.
+Der Testlauf vergleicht `check` mit den amtlichen Urteilen über 5.102 verschiedene Rechnungen und Gutschriften (Prüfprogramm 1.6.3, Konfiguration XRechnung 3.0.2 vom 31.08.2026), fast alle Abwandlungen von 14 Grundrechnungen: 2.597 abgelehnte haben jeweils mindestens einen Fehler, 2.481 angenommene keinen. Bei 24 weiteren abgelehnten steht nur ein Hinweis oder eine Warnung: Für ihr Profil gibt es kein amtliches Prüfszenario, oder sie verletzen Zusatzregeln für saubere Fahrzeuge (CVD).
 
-**Nicht geprüft** werden Zusatzregeln von Peppol, ZUGFeRD EXTENDED und CVD, die PDF/A-Konformität der PDF-Datei und ob die Angaben stimmen.
+Dazu kommen 2.195 weitere Rechnungen, Abwandlungen von sechs eigenen, die meisten in den ZUGFeRD-Profilen EN 16931, BASIC und EXTENDED: 1.122 abgelehnt, 1.073 angenommen. Bei 2.190 davon stimmt das Ergebnis überein. Die übrigen fünf sind abgelehnt, `check` warnt aber nur: Sie nutzen Codes, die seit dem 15.11.2026 in den Codelisten der EU-Kommission stehen. ZUGFeRD 2.6 lässt sie zu, die Prüfkonfiguration der KoSIT noch nicht.
+
+Ein einmaliger Vergleich am 29. und 30.12.2026 umfasste mehr als 53.000 verschiedene veränderte Rechnungen, mehr als 40.000 davon aus Beispielrechnungen anderer Herausgeber. Die Lücken, die er zeigte, sind geschlossen, bis auf die seltenen Fälle in [`scripts/erechnung/README.md`](scripts/erechnung/README.md); 70 dieser Rechnungen bekommen noch ein anderes Ergebnis. Eine Zufallsprobe mit 4.036 anderen Veränderungen, gezogen nach der letzten Korrektur, stimmte in 4.032 Fällen überein. Die übrigen vier sind angenommene Rechnungen, zu denen `check` einen Fehler meldet.
+
+Auch die Regelnummern sind geprüft: Nennt der Bericht einzelne Regeln, muss die Nummer darunter sein, die `check` zu einem Fehler angibt. ZUGFeRD 2.6 hat in BASIC und EXTENDED zum Teil eigene Nummern. BR-FXEXT-…, BR-IG-… und BR-IP-… zählt der Testlauf als die entsprechende Regel der EN 16931, bei falschen Codes (FX-SCH-…) vergleicht er die Nummern nicht. Die wenigen Ausnahmen nennt der [Test](test/official-verdicts.test.mjs).
+
+In der öffentlichen [Beispielsammlung von ZUGFeRD](https://github.com/ZUGFeRD/corpus) enthalten 150 PDF ein Rechnungs-XML (Stand 29.12.2026). `check` findet es in allen. 38 davon sind keine E-Rechnung oder nur nach Absprache eine: MINIMUM, BASIC WL und das alte ZUGFeRD 1.0. Bei den 104 PDF, für die es einen Maßstab gibt, stimmt das Urteil überein. Die übrigen acht lehnt das Prüfprogramm der KoSIT ab, ohne die Regeln zu prüfen.
+
+Die meisten **Warnungen** gehen über die amtliche Prüfung hinaus. Beispiel: Eine Schlussrechnung zieht eine Abschlagszahlung als Minusposition ab. Das BMF-Schreiben vom 15.10.2026 lässt bis zum 30.06.2030 zwei andere Wege gelten: die Summe in BT-113 mit den Einzelheiten in BT-22 oder einen eingebetteten Anhang, auf den die Rechnung hinweist. Manche kündigen eine Ablehnung an, die `check` nicht als Fehler zählt, etwa bei einer veralteten XRechnung-Version oder einem Code, den die Prüfkonfiguration der KoSIT noch nicht kennt. Mit `--strict` führen auch Warnungen zum Endecode 1.
+
+**Nicht geprüft** werden Zusatzregeln von Peppol, der französischen Fassung von EXTENDED und für saubere Fahrzeuge (CVD), die eigenen, strengeren Regeln von ZUGFeRD für das Profil EN 16931, dazu die PDF/A-Konformität der PDF-Datei und ob die Angaben stimmen. Seltene Lücken nennt [`scripts/erechnung/README.md`](scripts/erechnung/README.md). Wer ein amtliches Ergebnis braucht, nimmt das [Prüfprogramm der KoSIT](https://github.com/itplr-kosit/validator). Für BASIC und EXTENDED hat es kein Szenario, dort hilft die Mustang-CLI.
 
 Was bedeutet eine Regelnummer wie BR-CO-10? Dieses Verzeichnis erklärt jede Regel, an der eine XRechnung scheitern kann, in einem Satz. Zu 55 Codes gibt es eine eigene Seite mit Ursachen, Lösung und XML-Beispiel:
 https://www.fudaut.com/de/e-rechnung-check/fehlercodes
+
+Welche ZUGFeRD-Version und welches Profil steckt in einer Datei? Diese Seite zeigt, woran man es am Dateinamen und an der Kennung erkennt, und vergleicht alle Versionen und Profile:
+https://www.fudaut.com/de/e-rechnung-check/zugferd-versionen
 
 Die vier Befehle, die Endecodes und die Einrichtung als MCP-Server stehen oben, `--help` zeigt alle Schalter auf Deutsch. Prüfung im eigenen Rechnungslauf:
 https://www.fudaut.com/de/e-rechnung-automatisieren
 
 ## Licence, data sources and trademarks
 
-MIT licence, see [`LICENSE`](LICENSE). Test invoices and code lists come from works of KoSIT, CEN, OASIS and UN/CEFACT, see [`NOTICE`](NOTICE).
+MIT licence, see [`LICENSE`](LICENSE). The first set of test invoices, the schemas and the code lists come from works of KoSIT, CEN, OASIS, UN/CEFACT, FeRD, FNFE-MPE and the European Commission, see [`NOTICE`](NOTICE). The second set of test invoices is our own.
 
-JTL and JTL-Wawi are trademarks of JTL-Software-GmbH, Shopware of shopware AG, ZUGFeRD of AWV e.V. This project is not affiliated with, reviewed or certified by them, by KoSIT or by GAEB. All company, project and invoice details in `fixtures/` are fictional.
+JTL and JTL-Wawi are trademarks of JTL-Software-GmbH, Shopware of shopware AG, ZUGFeRD of AWV e.V. Factur-X and all other names belong to their owners. This project is not affiliated with, reviewed or certified by them, by KoSIT or by GAEB. All company, project and invoice details in `fixtures/` are fictional.

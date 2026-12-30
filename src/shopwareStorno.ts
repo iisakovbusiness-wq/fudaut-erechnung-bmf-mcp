@@ -6,7 +6,7 @@
  */
 
 import { type ValidationSeverity } from "./bmf2026.js";
-import { type NormalizedInvoice, extractInvoiceModel, erwarteterZahlbetrag } from "./invoiceModel.js";
+import { type NormalizedInvoice, extractInvoiceModel, erwarteterZahlbetrag, istExtended, steuerErwartet } from "./invoiceModel.js";
 import {
   CENT_FACTOR,
   centsAlsDeutsch,
@@ -125,8 +125,9 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
 
   // 2. Positionsprüfung (Einzelpreis BR-27, Doppel-Negation, BG-27/BG-28 und Rundungsdrift > 0,01 EUR)
   const positionenPruefung: LineMathAudit[] = [];
+  const extended = istExtended(inv.profilId), spielraum = inv.spielraum; // EXTENDED lässt negative Einzelpreise und einen Cent je Posten zu
   for (const pos of inv.positionen) {
-    if (pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
+    if (!extended && pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
       vorzeichenfehlerAnzahl++;
       befunde.push({
         stufe: "fehler",
@@ -141,7 +142,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
     if (pos.mengeScaled !== null && pos.mengeScaled < BigInt(0) && pos.einzelpreisNettoScaled !== null && pos.einzelpreisNettoScaled < BigInt(0)) {
       vorzeichenfehlerAnzahl++;
       befunde.push({
-        stufe: "fehler",
+        stufe: extended ? "warnung" : "fehler",
         code: "SHOPWARE_DOPPELTE_NEGATION_POSITION",
         zeile: pos.zeile,
         feld: `Position ${pos.id} BT-129/BT-146`,
@@ -331,7 +332,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
   const bt107Effektiv = inv.dokumentNachlaesse.length > 0 ? sumBg20 : (s.nachlaesseSummeCent ?? 0);
   const bt108Effektiv = inv.dokumentZuschlaege.length > 0 ? sumBg21 : (s.zuschlaegeSummeCent ?? 0);
 
-  if (s.nachlaesseSummeCent !== null && inv.dokumentNachlaesse.length > 0 && s.nachlaesseSummeCent !== sumBg20) {
+  if (s.nachlaesseSummeCent !== null && inv.dokumentNachlaesse.length > 0 && Math.abs(s.nachlaesseSummeCent - sumBg20) > spielraum.nachlaesse) {
     const diff = Math.abs(s.nachlaesseSummeCent - sumBg20);
     merkeDrift(diff);
     rundungsfehlerAnzahl++;
@@ -345,7 +346,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
     });
   }
 
-  if (s.zuschlaegeSummeCent !== null && inv.dokumentZuschlaege.length > 0 && s.zuschlaegeSummeCent !== sumBg21) {
+  if (s.zuschlaegeSummeCent !== null && inv.dokumentZuschlaege.length > 0 && Math.abs(s.zuschlaegeSummeCent - sumBg21) > spielraum.zuschlaege) {
     const diff = Math.abs(s.zuschlaegeSummeCent - sumBg21);
     merkeDrift(diff);
     rundungsfehlerAnzahl++;
@@ -359,7 +360,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
     });
   }
 
-  if (s.positionenNettoSummeCent !== null && s.positionenNettoSummeCent !== bt106BerechnetCent) {
+  if (s.positionenNettoSummeCent !== null && Math.abs(s.positionenNettoSummeCent - bt106BerechnetCent) > spielraum.positionen) {
     const diff = Math.abs(s.positionenNettoSummeCent - bt106BerechnetCent);
     merkeDrift(diff);
     if (diff > 1) {
@@ -385,7 +386,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
   }
 
   const bt109BerechnetCent = bt106BerechnetCent - bt107Effektiv + bt108Effektiv;
-  if (s.steuerbasisSummeCent !== null && s.steuerbasisSummeCent !== bt109BerechnetCent) {
+  if (s.steuerbasisSummeCent !== null && Math.abs(s.steuerbasisSummeCent - bt109BerechnetCent) > spielraum.gesamt) {
     const diff = Math.abs(s.steuerbasisSummeCent - bt109BerechnetCent);
     merkeDrift(diff);
     if (diff > 1) {
@@ -413,22 +414,23 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
   let bt110BerechnetCent = 0;
   for (const st of inv.steuerAufschluesselung) {
     if (st.basisCent !== null && st.satzScaled !== null) {
-      const erwSteuer = prozentAufCent(st.basisCent, st.satzScaled);
+      const { cent: erwSteuer, spielraum: erlaubt } = steuerErwartet(inv, st, st.basisCent, st.satzScaled);
       bt110BerechnetCent += erwSteuer;
       if (st.steuerCent !== null) {
         const diff = Math.abs(st.steuerCent - erwSteuer);
         merkeDrift(diff);
-        if (diff > 1) {
+        if (diff > erlaubt) {
           rundungsfehlerAnzahl++;
           befunde.push({
-            stufe: diff >= 100 ? "fehler" : "warnung",
+            // In EXTENDED zählt beim Regelsteuersatz jeder Cent über dem Spielraum, die übrigen Kategorien rechnet das Profil nicht nach.
+            stufe: (extended ? st.kategorie === "S" : diff >= 100) ? "fehler" : "warnung",
             code: "SHOPWARE_STEUER_RUNDUNGSDRIFT",
             feld: "BT-117",
             zeile: st.zeile,
             abweichungCent: st.steuerCent - erwSteuer,
-            meldung: `Umsatzsteuer BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) vom rechnerischen Steuerwert (${centsAlsDeutsch(erwSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab (typische Shopware-Bruttopreis-Summenrundung).`,
+            meldung: `Umsatzsteuer BT-117 (${centsAlsDeutsch(st.steuerCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} vom rechnerischen Steuerwert (${centsAlsDeutsch(erwSteuer, waehrung)}) auf Basis ${centsAlsDeutsch(st.basisCent, waehrung)} ab, erlaubt ist höchstens ${centsAlsDeutsch(erlaubt, waehrung)}${diff <= 10 ? " (typisch, wenn Shopware Bruttopreise je Position rundet)" : ""}.`,
           });
-        } else if (diff === 1) {
+        } else if (diff === 1 && !extended) {
           befunde.push({
             stufe: "warnung",
             code: "SHOPWARE_STEUER_EIN_CENT_RUNDUNG",
@@ -463,7 +465,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
     const erwBrutto = s.steuerbasisSummeCent + s.steuerSummeCent;
     const diff = Math.abs(s.bruttoSummeCent - erwBrutto);
     merkeDrift(diff);
-    if (diff > 1) {
+    if (diff > Math.max(1, spielraum.gesamt)) {
       rundungsfehlerAnzahl++;
       befunde.push({
         stufe: "fehler",
@@ -473,7 +475,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
         abweichungCent: s.bruttoSummeCent - erwBrutto,
         meldung: `Bruttobetrag BT-112 (${centsAlsDeutsch(s.bruttoSummeCent, waehrung)}) weicht um ${centsAlsDeutsch(diff, waehrung)} (> 0,01\u00A0EUR) von Netto plus Steuer (${centsAlsDeutsch(erwBrutto, waehrung)}) ab.`,
       });
-    } else if (diff === 1) {
+    } else if (diff === 1 && !spielraum.gesamt) {
       befunde.push({
         stufe: "warnung",
         code: "SHOPWARE_BRUTTO_EIN_CENT_ABWEICHUNG",
@@ -497,7 +499,7 @@ export function auditShopwareStornoInvoice(inv: NormalizedInvoice): ShopwareStor
       rundungsfehlerAnzahl++;
       befunde.push({
         stufe: "fehler",
-        code: s.fremd ? "XR_DEX09_ZAHLBETRAG" : "SHOPWARE_ZAHLBETRAG_DRIFT",
+        code: s.fremd && !extended ? "XR_DEX09_ZAHLBETRAG" : "SHOPWARE_ZAHLBETRAG_DRIFT",
         feld: "BT-115",
         zeile: s.zahlbetragZeile,
         abweichungCent: s.zahlbetragCent - erwZahl,

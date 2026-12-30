@@ -12,23 +12,27 @@ const CII = [
     ["BR-CL-24", "BT-125", "//AttachmentBinaryObject/@mimeCode"],
     ["CII-DT-018", "BG-24", "//AdditionalReferencedDocument/TypeCode"],
     ["CII-DT-037", "BG-23", "//ApplicableTradeTax/TypeCode | //CategoryTradeTax/TypeCode"],
-    ["PEPPOL-EN16931-R044", "BT-147", "//AppliedTradeAllowanceCharge/ChargeIndicator/Indicator", "xr"],
+    ["PEPPOL-EN16931-R044", "BT-147", "//GrossPriceProductTradePrice/AppliedTradeAllowanceCharge[ActualAmount?][ChargeIndicator/Indicator=false]/ChargeIndicator/Indicator", "xr"],
 ];
 const CODE = /(?:Code|Indicator)$|^Date(?:Time)?String$/, ATTRIBUTE = ["currencyID", "unitCode", "mimeCode", "schemeID", "listID", "format"];
 const mitRand = (t) => t.wert !== "" && t.roh !== t.wert;
 const zeitraum = (k) => [suche(k, "StartDateTime/DateTimeString")[0], suche(k, "EndDateTime/DateTimeString")[0]];
 const betragsgleich = (root) => { const [netto, brutto] = ["TaxBasisTotalAmount", "GrandTotalAmount"].map((n) => suche(root, `${ABRECHNUNG}/SpecifiedTradeSettlementHeaderMonetarySummation/${n}`)[0]?.wert); return netto !== undefined && Number(netto) === Number(brutto); };
-/** @param szenario ob das amtliche Programm die Kennung aus BT-24 kennt, sobald der Leerraum weg ist */
-export function pruefeLeerraum(root, ubl, xr, streng, szenario, melde) {
+/**
+ * @param zugferd Profil BASIC oder EXTENDED: Dort prüft pflichtangaben.ts den Leerraum schon an jeder Codestelle.
+ * @param abgelehnt ob das zuständige Programm die Rechnung deshalb ablehnt; bei der französischen Fassung von EXTENDED ist das nicht gemessen
+ * @param szenario ob es die Kennung aus BT-24 kennt, sobald der Leerraum weg ist
+ */
+export function pruefeLeerraum(root, ubl, xr, zugferd, abgelehnt, szenario, melde) {
     const gemeldet = new Set();
     const fehler = (t, feld, was, regel) => {
         gemeldet.add(t.knoten);
-        melde("EN16931_LEERRAUM", feld, t.knoten, `Um ${was} „${t.wert.slice(0, 60)}“ steht Leerraum. Das amtliche Prüfprogramm vergleicht Zeichen für Zeichen und lehnt die Rechnung deshalb ab (${regel}).`, streng ? "fehler" : "warnung");
+        melde("EN16931_LEERRAUM", feld, t.knoten, `Um ${was} „${t.wert.slice(0, 60)}“ steht Leerraum. Das amtliche Prüfprogramm vergleicht Zeichen für Zeichen und lehnt die Rechnung deshalb ab (${regel}).`, abgelehnt ? "fehler" : "warnung");
     };
     const kennung = suche(root, ubl ? "CustomizationID" : "ExchangedDocumentContext/GuidelineSpecifiedDocumentContextParameter/ID")[0];
     if (szenario && kennung && mitRand(kennung))
         fehler(kennung, "BT-24", "die Kennung", "BT-24");
-    for (const [regel, feld, pfad, nur] of ubl ? UBL : CII)
+    for (const [regel, feld, pfad, nur] of ubl ? UBL : zugferd ? [] : CII)
         if (!nur || xr)
             for (const t of suche(root, pfad))
                 if (mitRand(t))
@@ -87,7 +91,7 @@ export function pruefeLeerraum(root, ubl, xr, streng, szenario, melde) {
         }
     }
     const gehe = (k) => {
-        const code = (CODE.test(k.localName) && k.roh !== undefined) || ATTRIBUTE.some((a) => k.attrs[a] !== undefined && ohneRand(k.attrs[a]) !== "" && k.attrs[a] !== ohneRand(k.attrs[a]));
+        const code = (CODE.test(k.localName) && k.roh !== undefined && k.text !== "") || ATTRIBUTE.some((a) => k.attrs[a] !== undefined && ohneRand(k.attrs[a]) !== "" && k.attrs[a] !== ohneRand(k.attrs[a]));
         if (code && !gemeldet.has(k))
             melde("EN16931_LEERRAUM", "Codes", k, "Um einen Code oder ein Datum steht Leerraum oder ein Zeilenumbruch. Das amtliche Prüfprogramm vergleicht Zeichen für Zeichen und lehnt die Rechnung deshalb womöglich ab.", "warnung");
         k.children.forEach(gehe);

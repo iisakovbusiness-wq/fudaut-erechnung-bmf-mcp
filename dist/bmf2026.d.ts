@@ -1,6 +1,6 @@
 /**
  * Browser-Prüfer 1: checkBmf2026Erechnung
- * Prüft XRechnung 3.0 und ZUGFeRD 2.3 (UBL 2.1 & UN/CEFACT CII, optional direkt aus PDF/A-3) auf:
+ * Prüft XRechnung 3.0 und ZUGFeRD 2.6 (UBL 2.1 & UN/CEFACT CII, optional direkt aus PDF/A-3) auf:
  * - EN 16931 Kern-Arithmetik (BT-106, BT-109, BT-110, BT-112, BT-115, BR-CO-10..16, BR-S-08/09)
  * - BMF-Schreiben vom 15.10.2026: Baugewerbe-Abschlags- & Schlussrechnungen (BT-113 Vorauszahlung,
  *   Details in BT-22 oder ausdrücklich referenzierter eingebetteter Anhang), Leistungsbeschreibung (BT-153/BT-154
@@ -52,6 +52,8 @@ export declare function validateInvoiceAgainstBmf2026(inv: NormalizedInvoice, qu
 export declare function nachSchwere<T extends {
     stufe: ValidationSeverity;
 }>(befunde: readonly T[]): T[];
+/** Die amtlichen Listen sind groß und kommen deshalb nach. Die Prüfseite holt sie vorab, damit sie auch ohne Netz prüfen kann. */
+export declare const ladePflichtangaben: () => Promise<typeof import("./pflichtangaben.js")>;
 /**
  * Der eine Prüfweg für jede Rechnung, ob als XML oder aus einem PDF: Rechenregeln und BMF-Vorgaben am gelesenen Modell,
  * danach Aufbau und Pflichtangaben am XML-Baum. `modell` ist null, wenn die Datei keine lesbare Rechnung ist.

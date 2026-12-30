@@ -335,12 +335,10 @@ export async function inspectPdfContainer(input) {
     // Manche Programme setzen Bytes vor die Kennung; Anzeigeprogramme akzeptieren sie in den ersten 1.024 Bytes.
     const verMatch = /%PDF-(\d+\.\d+)/.exec(bytesToLatin1(pdfBytes.subarray(0, 1024)));
     if (!verMatch) {
-        return { istPdf: false, pdfVersion: null, hatGtsPdfa1: false, hatAfArray: false, xmpXml: null, anhaenge: [], warnungen: ["Kein gültiger %PDF-Header am Dateianfang gefunden."] };
+        return { istPdf: false, pdfVersion: null, hatGtsPdfa1: false, hatAfArray: false, xmpXml: null, anhaenge: [], unlesbareDateien: [], geschuetzt: false, unvollstaendig: false, warnungen: ["Kein gültiger %PDF-Header am Dateianfang gefunden."] };
     }
     const latin1 = bytesToLatin1(pdfBytes);
     const { objekte, katalog, verschluesselt } = await leseObjekte(pdfBytes, latin1, warnungen);
-    if (verschluesselt)
-        warnungen.push("Das PDF ist geschützt, eingebettete Dateien lassen sich deshalb nicht lesen. Speichern Sie es ohne Schutz; PDF/A-3 lässt keine Verschlüsselung zu.");
     /** Löst Verweise auf; ein Verweis im Kreis ergibt null. */
     const aufloesen = (w) => {
         for (let k = 0; k < 20 && istArt(w, "verweis"); k++)
@@ -362,8 +360,15 @@ export async function inspectPdfContainer(input) {
     }
     // 2. Eingebettete Dateien: zuerst die im Dokument eingetragenen, sonst jede Dateiangabe im PDF
     const angaben = [];
-    const sammle = (w, tiefe = 0) => {
+    let zielFehlt = false;
+    const folge = (w) => {
         const wert = aufloesen(w);
+        if (wert === null && istArt(w, "verweis"))
+            zielFehlt = true;
+        return wert;
+    };
+    const sammle = (w, tiefe = 0) => {
+        const wert = folge(w);
         if (tiefe > 40)
             return;
         if (Array.isArray(wert))
@@ -380,7 +385,7 @@ export async function inspectPdfContainer(input) {
         }
     };
     sammle(feld(katalog, "AF"));
-    sammle(feld(aufloesen(feld(katalog, "Names")), "EmbeddedFiles"));
+    sammle(feld(folge(feld(katalog, "Names")), "EmbeddedFiles"));
     if (angaben.length === 0) {
         const alle = (w, tiefe) => {
             if (tiefe > 40)
@@ -397,6 +402,7 @@ export async function inspectPdfContainer(input) {
             alle(o.wert, 0);
     }
     const anhaenge = [];
+    const unlesbareDateien = [];
     const gesehen = new Set();
     for (const angabe of angaben) {
         const dateien = aufloesen(angabe.felder.get("EF"));
@@ -408,11 +414,15 @@ export async function inspectPdfContainer(input) {
         const datei = objekte.get(ziel.nummer);
         if (!datei?.stream) {
             warnungen.push(`Eingebettete Datei "${dateiname}" verweist auf fehlendes Stream-Objekt ${ziel.nummer}.`);
+            unlesbareDateien.push(dateiname);
             continue;
         }
         const inhalt = await decodeStream(datei, warnungen);
-        if (!inhalt)
+        // Ein Schutz verschlüsselt auch den Inhalt: Was dann nicht wie XML beginnt, ist nicht gelesen.
+        if (!inhalt || (verschluesselt && /\.xml$/i.test(dateiname) && !xmlText(inhalt).trimStart().startsWith("<"))) {
+            unlesbareDateien.push(dateiname);
             continue;
+        }
         const art = aufloesen(angabe.felder.get("AFRelationship")), typ = feld(datei.wert, "Subtype");
         anhaenge.push({
             dateiname,
@@ -431,6 +441,21 @@ export async function inspectPdfContainer(input) {
         hatAfArray: Array.isArray(aufloesen(feld(katalog, "AF"))),
         xmpXml,
         anhaenge,
-        warnungen,
+        unlesbareDateien,
+        geschuetzt: verschluesselt,
+        unvollstaendig: katalog === null || !latin1.slice(-2048).includes("%%EOF") || (zielFehlt && angaben.length === 0),
+        // Was sich in einem geschützten PDF nicht entpacken lässt, ist kein eigener Mangel.
+        warnungen: verschluesselt ? [] : warnungen,
     };
+}
+/** Warum ein PDF keine Rechnungsdaten liefert: geschützt, unvollständig, Rechnungsdatei unlesbar oder keine darin. Nur im letzten Fall steht fest, dass es keine E-Rechnung ist. */
+export function ohneRechnungsXml(pdf) {
+    const unlesbar = pdf.unlesbareDateien.find((name) => /\.xml$/i.test(name));
+    if (pdf.geschuetzt)
+        return { code: "PDFA3_GESCHUETZT", feld: "PDF/Encrypt", meldung: "Das PDF ist geschützt. Ob Rechnungsdaten darin stecken, lässt sich deshalb nicht prüfen. Speichern Sie es ohne Schutz; PDF/A-3 lässt keine Verschlüsselung zu." };
+    if (pdf.unvollstaendig)
+        return { code: "PDFA3_UNVOLLSTAENDIG", feld: "PDF", meldung: "Das PDF ist unvollständig oder beschädigt. Ob Rechnungsdaten darin stecken, lässt sich deshalb nicht prüfen. Laden Sie es noch einmal herunter oder fordern Sie es neu an." };
+    if (unlesbar)
+        return { code: "PDFA3_XML_UNLESBAR", feld: "PDF/EmbeddedFiles", meldung: `Im PDF steckt die Datei „${unlesbar}“, ihr Inhalt lässt sich aber nicht lesen. Erzeugen Sie die Rechnung neu.` };
+    return { code: "PDFA3_EMBEDDED_XML_FEHLT", feld: "PDF/EmbeddedFiles", meldung: "Im PDF steckt keine Rechnungsdatei (factur-x.xml, xrechnung.xml oder zugferd-invoice.xml). Ein gewöhnliches PDF gilt umsatzsteuerlich nicht als E-Rechnung." };
 }

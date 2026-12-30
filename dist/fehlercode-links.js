@@ -27,10 +27,11 @@ export const ZUORDNUNG = {
     AUFBAU_WAEHRUNG: "cvc-complex-type",
     AUFBAU_INHALT: "cvc-complex-type",
     AUFBAU_FORMAT: "cvc-datatype-valid",
+    BASIC_FELD: "cvc-complex-type",
 };
 export function regelVon(befund) {
-    // Zitate aus der Datei weglassen, dort kann ein Wert wie eine Regelnummer aussehen
-    const genannt = NUMMER.exec(befund.meldung.replace(/„[^“]*“|"[^"]*"/g, ""))?.[0];
+    // Zitate aus der Datei weglassen, dort kann ein Wert wie eine Regelnummer aussehen. Vom ersten bis zum letzten Anführungszeichen, denn der Wert kann selbst welche tragen.
+    const genannt = NUMMER.exec(befund.meldung.replace(/„[^]*“|"[^]*"/g, ""))?.[0];
     // Was beim Aufbau nur eine Warnung ist, meldet das amtliche Programm nicht, auch nicht als Schemafehler.
     return genannt ?? (befund.code.startsWith("AUFBAU_") && befund.stufe && befund.stufe !== "fehler" ? undefined : ZUORDNUNG[befund.code]);
 }

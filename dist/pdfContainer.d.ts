@@ -19,6 +19,11 @@ export interface PdfInspectionResult {
     hatAfArray: boolean;
     xmpXml: string | null;
     anhaenge: ExtractedPdfAttachment[];
+    /** Eingebettete Dateien, die da sind, deren Inhalt sich aber nicht lesen lässt */
+    unlesbareDateien: string[];
+    geschuetzt: boolean;
+    /** Der Schluss fehlt, zum Beispiel nach einem abgebrochenen Download, oder die eingetragenen Dateien sind nicht da */
+    unvollstaendig: boolean;
     warnungen: string[];
 }
 export declare function toUint8Array(input: Uint8Array | ArrayBuffer): Uint8Array;
@@ -32,3 +37,9 @@ export declare const RECHNUNGSNAMEN: readonly string[];
 export declare function findeRechnungsXml(anhaenge: readonly ExtractedPdfAttachment[]): ExtractedPdfAttachment | undefined;
 /** Inspiziert einen PDF-Puffer asynchron auf PDF/A-3-Merkmale, XMP-Metadaten und eingebettete XML-Rechnungen. */
 export declare function inspectPdfContainer(input: Uint8Array | ArrayBuffer): Promise<PdfInspectionResult>;
+/** Warum ein PDF keine Rechnungsdaten liefert: geschützt, unvollständig, Rechnungsdatei unlesbar oder keine darin. Nur im letzten Fall steht fest, dass es keine E-Rechnung ist. */
+export declare function ohneRechnungsXml(pdf: PdfInspectionResult): {
+    code: string;
+    feld: string;
+    meldung: string;
+};

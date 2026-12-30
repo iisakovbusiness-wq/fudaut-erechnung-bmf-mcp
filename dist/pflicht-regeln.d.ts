@@ -24,6 +24,12 @@ export interface Regel {
     je?: Readonly<Record<string, string>>;
     ubl?: Paar;
     cii?: Paar;
+    /** Eigene Fassung der Regel im Profil ZUGFeRD EXTENDED (BR-FXEXT-BR-26, BR-FXEXT-BR-54); ohne `cii` gilt die Regel nur dort. */
+    extended?: Paar;
+    /** Nummer derselben Regel im Profil EXTENDED, wenn sie dort anders heißt. */
+    nummerExtended?: string;
+    /** Sonst nur eine Warnung, im Profil EXTENDED ein Fehler. */
+    fehlerExtended?: true;
     de: string;
 }
 export declare const HANDEL = "SupplyChainTradeTransaction";
@@ -52,13 +58,19 @@ export interface Codepruefung {
     cii?: string;
     de: string;
     /** In welchen Fassungen die amtliche Prüfung den Verstoß nur anmerkt (customLevel in scenarios.xml). */
-    mild?: (xr: boolean, ext: boolean) => boolean;
+    mild?: (xr: boolean, ext: boolean, streng: boolean) => boolean;
+    /** Andere Orte im Profil ZUGFeRD EXTENDED; "" = dort nicht geprüft. */
+    extended?: string;
+    /** Codes, die im Profil ZUGFeRD EXTENDED dazukommen. */
+    dazuExtended?: string;
 }
 export declare const WERTE: readonly Codepruefung[];
 /** Regel, Ort, Angabe; "xr" = nur in der XRechnung ein Fehler, sonst eine Warnung. */
 type Einmal = readonly [regel: string, wo: string, was: string, nur?: "xr"];
 /** Beträge nur zur Information: keine Angabe nach EN 16931, deshalb ohne Vorgabe zu Nachkommastellen. */
 export declare const INFOBETRAEGE: ReadonlySet<string>;
+/** Diese Regeln gelten auch im Profil EXTENDED, die übrigen Einmal-Angaben dürfen sich dort wiederholen. */
+export declare const EINMAL_AUCH_EXTENDED: RegExp;
 export declare const EINMAL: {
     readonly UBL: readonly Einmal[];
     readonly CII: readonly Einmal[];

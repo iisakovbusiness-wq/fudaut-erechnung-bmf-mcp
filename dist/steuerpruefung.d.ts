@@ -1,6 +1,9 @@
 /**
  * Umsatzsteuer nach EN 16931: Kategorien, Steuersätze, Aufschlüsselung, Befreiungsgründe und die Kennungen, die eine
  * Kategorie verlangt (Regelgruppen BR-S, BR-Z, BR-E, BR-AE, BR-IC, BR-G, BR-O, BR-AF, BR-AG und BR-B).
+ *
+ * Das Profil ZUGFeRD EXTENDED (streng = false) rechnet mit eigenen Regeln BR-FXEXT-…: mehrere Zeilen je Kategorie, etwa eine je
+ * Befreiungsgrund, ein Cent Spielraum je Posten, „nicht steuerbar“ (O) neben anderen Kategorien und Befreiungsgründe überall.
  */
 import type { Melder } from "./aufbau.js";
 import type { XmlNode } from "./xml.js";

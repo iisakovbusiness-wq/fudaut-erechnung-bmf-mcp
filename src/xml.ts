@@ -20,7 +20,7 @@ export interface XmlNode {
   attrList: XmlAttribute[];
   children: XmlNode[];
   text: string;
-  /** Der ungekürzte Text, nur wenn Leerraum am Rand stand: Das amtliche Programm zählt ihn bei Nachkommastellen und Skonto mit. */
+  /** Der ungekürzte Text, nur wenn Leerraum am Rand stand: Das amtliche Programm zählt ihn bei Nachkommastellen und Skonto mit. Auch ein Feld, in dem nur Leerraum steht, trägt ihn. */
   roh?: string;
   line: number;
 }
@@ -193,7 +193,7 @@ export function parseXmlDocument(rawInput: string): XmlNode {
       }
       const text = top.textParts.join("");
       top.node.text = ohneRand(text);
-      if (top.node.text && top.node.text !== text) top.node.roh = text;
+      if (top.node.text !== text && (top.node.text || !top.node.children.length)) top.node.roh = text;
       line += countNewlines(xml, pos, gt + 1);
       pos = gt + 1;
       continue;

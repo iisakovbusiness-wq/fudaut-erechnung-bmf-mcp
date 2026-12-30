@@ -18,7 +18,7 @@ export interface XmlNode {
     attrList: XmlAttribute[];
     children: XmlNode[];
     text: string;
-    /** Der ungekürzte Text, nur wenn Leerraum am Rand stand: Das amtliche Programm zählt ihn bei Nachkommastellen und Skonto mit. */
+    /** Der ungekürzte Text, nur wenn Leerraum am Rand stand: Das amtliche Programm zählt ihn bei Nachkommastellen und Skonto mit. Auch ein Feld, in dem nur Leerraum steht, trägt ihn. */
     roh?: string;
     line: number;
 }

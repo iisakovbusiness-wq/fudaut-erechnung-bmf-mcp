@@ -2,8 +2,9 @@
  * Kanonisches EN-16931-Rechnungsmodell für UBL 2.1 (Invoice & CreditNote) und UN/CEFACT CII (CrossIndustryInvoice).
  * Extrahiert alle Geschäftsbegriffe (BT/BG) samt Zeilennummern und Festkomma-Werten.
  */
-import { SCALE, parseXmlAmount, parseXmlScaled } from "./math.js";
-import { XmlParseError, childByLocal, childrenByLocal, pathByLocal, textAtPath } from "./xml.js";
+import { SCALE, parseXmlAmount, parseXmlScaled, prozentAufCent } from "./math.js";
+import { XmlParseError, childByLocal, childrenByLocal, ohneRand, pathByLocal, textAtPath } from "./xml.js";
+const KEIN_SPIELRAUM = { positionen: 0, nachlaesse: 0, zuschlaege: 0, gesamt: 0 };
 function berechneBase64Groesse(rawText) {
     if (rawText === null || rawText === undefined) {
         return { hatInhalt: false, bytes: null, gueltig: null };
@@ -22,7 +23,7 @@ function berechneBase64Groesse(rawText) {
 function normalisiereDatum(raw) {
     if (!raw)
         return null;
-    const t = raw.trim();
+    const t = ohneRand(raw);
     if (/^\d{8}$/.test(t)) {
         return `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}`;
     }
@@ -42,7 +43,7 @@ function parseUblAllowanceCharges(parent, ungueltige, kontext) {
     const nachlaesse = [];
     const zuschlaege = [];
     for (const ac of childrenByLocal(parent, "AllowanceCharge")) {
-        const indTxt = (textAtPath(ac, "ChargeIndicator") ?? "").trim();
+        const indTxt = textAtPath(ac, "ChargeIndicator") ?? "";
         if (!/^(?:true|false|1|0)$/.test(indTxt))
             continue; // weder Nachlass noch Zuschlag, das meldet der Aufbau
         const istZuschlag = indTxt === "true" || indTxt === "1";
@@ -81,7 +82,7 @@ function parseCiiAllowanceCharges(parent, ungueltige, kontext, extended) {
     if (!parent)
         return { nachlaesse, zuschlaege };
     for (const ac of childrenByLocal(parent, "SpecifiedTradeAllowanceCharge")) {
-        const indTxt = (textAtPath(ac, "ChargeIndicator", "Indicator") ?? "").trim();
+        const indTxt = textAtPath(ac, "ChargeIndicator", "Indicator") ?? "";
         if (!/^(?:true|false|1|0)$/.test(indTxt))
             continue; // weder Nachlass noch Zuschlag, das meldet CII-SR-463
         const istZuschlag = indTxt === "true" || indTxt === "1";
@@ -118,7 +119,7 @@ function parseCiiAllowanceCharges(parent, ungueltige, kontext, extended) {
         const amt = leseBetragFeld(amtNode, `${kontext}/AppliedAmount`, ungueltige);
         zuschlaege.push({
             istZuschlag: true, betragCent: amt.cents ?? 0, betragScaled: amt.scaled ?? BigInt(0), betragRaw: amtNode?.text ?? "", basisBetragCent: null, prozentScaled: null,
-            grund: textAtPath(sc, "Description"), steuerKategorie: textAtPath(taxCat, "CategoryCode"), steuersatzScaled: parseXmlScaled(textAtPath(taxCat, "RateApplicablePercent") ?? ""), zeile: sc.line,
+            fracht: true, grund: textAtPath(sc, "Description"), steuerKategorie: textAtPath(taxCat, "CategoryCode"), steuersatzScaled: parseXmlScaled(textAtPath(taxCat, "RateApplicablePercent") ?? ""), zeile: sc.line,
         });
     }
     return { nachlaesse, zuschlaege };
@@ -127,7 +128,7 @@ function parseCiiAllowanceCharges(parent, ungueltige, kontext, extended) {
 // Elementgruppe für Fremdforderungen. Im Kernmodell sind dies keine
 // weiteren Abschlagszahlungen.
 function fremdforderungen(root, waehrung) {
-    const typ = textAtPath(root, "CustomizationID")?.trim() ?? "";
+    const typ = textAtPath(root, "CustomizationID") ?? "";
     if (root.localName !== "Invoice" || !/^urn:cen\.eu:en16931:2017#compliant#urn:xeinkauf\.de:kosit:xrechnung_(3\.\d+)#conformant#urn:xeinkauf\.de:kosit:extension:xrechnung_\1$/.test(typ))
         return null;
     let summe = 0;
@@ -137,18 +138,23 @@ function fremdforderungen(root, waehrung) {
         const f = felder[0];
         const wert = parseXmlAmount(f?.text);
         if (childrenByLocal(g, "ID").length !== 1 || childrenByLocal(g, "InstructionID").length !== 1
-            || !textAtPath(g, "ID")?.trim() || !textAtPath(g, "InstructionID")?.trim()
-            || (f?.text.trim().split(".")[1]?.length ?? 0) > 2
+            || !textAtPath(g, "ID") || !textAtPath(g, "InstructionID")
+            || (f?.text.split(".")[1]?.length ?? 0) > 2
             || felder.length !== 1 || !wert || wert.hatMehrAlsZweiNachkommastellen
             || !Number.isSafeInteger(wert.cents) || !Number.isSafeInteger(summe + wert.cents)
             || !waehrung || f?.attrs.currencyID !== waehrung) {
-            fehler.push({ zeile: g.line, regel: !textAtPath(g, "ID")?.trim() ? "BR-DEX-10" : !textAtPath(g, "InstructionID")?.trim() ? "BR-DEX-12" : !f?.text.trim() ? "BR-DEX-11"
-                    : !wert ? "cvc-datatype-valid" : f.attrs.currencyID !== waehrung ? "BR-DEX-14" : wert.hatMehrAlsZweiNachkommastellen || (f.text.trim().split(".")[1]?.length ?? 0) > 2 ? "BR-DEX-13" : "cvc-complex-type" });
+            fehler.push({ zeile: g.line, regel: !textAtPath(g, "ID") ? "BR-DEX-10" : !textAtPath(g, "InstructionID") ? "BR-DEX-12" : !f?.text ? "BR-DEX-11"
+                    : !wert ? "cvc-datatype-valid" : f.attrs.currencyID !== waehrung ? "BR-DEX-14" : wert.hatMehrAlsZweiNachkommastellen || (f.text.split(".")[1]?.length ?? 0) > 2 ? "BR-DEX-13" : "cvc-complex-type" });
             continue;
         }
         summe += wert.cents;
     }
     return { summe, fehler };
+}
+/** ZUGFeRD EXTENDED: Beträge, die der Verkäufer für Dritte einzieht (BT-179), kommen zum Zahlbetrag dazu (BR-FXEXT-CO-16). */
+function betraegeFuerDritte(settlement, ungueltige) {
+    const gruppen = childrenByLocal(settlement, "SpecifiedFinancialAdjustment");
+    return gruppen.length ? { summe: gruppen.reduce((a, g) => a + (leseBetragFeld(childByLocal(g, "ActualAmount"), "BT-179 (ActualAmount)", ungueltige).cents ?? 0), 0), fehler: [] } : null;
 }
 /** BR-CO-16 im Kern, BR-DEX-09 bei der XRechnung-Extension. Keine
  * Teilrechnung aus beschädigten oder nicht lesbaren Fremdforderungen. */
@@ -161,12 +167,12 @@ export function erwarteterZahlbetrag(s) {
 const ohneInhalt = (beteiligter) => !beteiligter?.children.length;
 /** In UBL fragt BR-62 nur, ob das Attribut da ist; ein leeres meldet die Codeliste. */
 function ohneSchema(node, leerGilt = false) {
-    return !!node?.text?.trim() && (leerGilt ? node.attrs.schemeID === undefined : !node.attrs.schemeID?.trim());
+    return !!node?.text && (leerGilt ? node.attrs.schemeID === undefined : !ohneRand(node.attrs.schemeID ?? ""));
 }
 function extractUbl(root, isCreditNote) {
     const ungueltige = [];
     const typNode = childByLocal(root, isCreditNote ? "CreditNoteTypeCode" : "InvoiceTypeCode") ?? childByLocal(root, "InvoiceTypeCode");
-    const typcode = typNode?.text?.trim() || null;
+    const typcode = typNode?.text || null;
     const waehrung = textAtPath(root, "DocumentCurrencyCode");
     const notizen = childrenByLocal(root, "Note").map((n) => ({
         subjectCode: n.attrs["languageID"] ?? null,
@@ -194,7 +200,7 @@ function extractUbl(root, isCreditNote) {
         ]),
     ];
     for (const adr of ublDocRefs) {
-        const dokumentTyp = textAtPath(adr, "DocumentTypeCode")?.trim();
+        const dokumentTyp = textAtPath(adr, "DocumentTypeCode");
         if (dokumentTyp === "130" || (isCreditNote && dokumentTyp === "50"))
             continue;
         const att = childByLocal(adr, "Attachment");
@@ -219,7 +225,7 @@ function extractUbl(root, isCreditNote) {
     }
     // Verkäufer & Käufer
     const sellerParty = pathByLocal(root, "AccountingSupplierParty", "Party");
-    const firma = (party) => childrenByLocal(party, "PartyLegalEntity").map((p) => textAtPath(p, "RegistrationName")).find((n) => n?.trim()) ?? null;
+    const firma = (party) => childrenByLocal(party, "PartyLegalEntity").map((p) => textAtPath(p, "RegistrationName")).find((n) => n) ?? null;
     const verkaeuferName = firma(sellerParty);
     const kontakt = childByLocal(sellerParty, "Contact");
     const ungueltigeUblBelege = childrenByLocal(root, "AdditionalDocumentReference").filter(ref => {
@@ -342,17 +348,17 @@ function extractUbl(root, isCreditNote) {
             datumFalschGeschrieben: false,
             verkaeuferSchemaFehlt: ohneSchema(childByLocal(sellerParty, "EndpointID"), true),
             kaeuferSchemaFehlt: ohneSchema(childByLocal(buyerParty, "EndpointID"), true),
-            verkaeuferAdresse: ohneInhalt(sellerParty) || !!textAtPath(sellerParty, "EndpointID")?.trim(),
-            kaeuferAdresse: ohneInhalt(buyerParty) || !!textAtPath(buyerParty, "EndpointID")?.trim(),
+            verkaeuferAdresse: ohneInhalt(sellerParty) || !!textAtPath(sellerParty, "EndpointID"),
+            kaeuferAdresse: ohneInhalt(buyerParty) || !!textAtPath(buyerParty, "EndpointID"),
             zahlung: !!childByLocal(root, "PaymentMeans"),
-            kontaktFehlt: !kontakt ? ["gruppe"] : [["name", "Name"], ["telefon", "Telephone"], ["email", "ElectronicMail"]].filter(([, k]) => !textAtPath(kontakt, k)?.trim()).map(([was]) => was),
+            kontaktFehlt: !kontakt ? ["gruppe"] : [["name", "Name"], ["telefon", "Telephone"], ["email", "ElectronicMail"]].filter(([, k]) => !textAtPath(kontakt, k)).map(([was]) => was),
             ungueltigeUblBelege,
         },
         wurzelZeile: root.line,
         profilId: textAtPath(root, "CustomizationID"),
         geschaeftsprozessId: textAtPath(root, "ProfileID"),
         rechnungsnummer: textAtPath(root, "ID"),
-        ausstellungsdatum: textAtPath(root, "IssueDate")?.trim() || null,
+        ausstellungsdatum: textAtPath(root, "IssueDate") || null,
         typcode,
         typcodeZeile: typNode?.line ?? root.line,
         waehrung,
@@ -364,6 +370,7 @@ function extractUbl(root, isCreditNote) {
         verkaeuferUstId,
         verkaeuferSteuernummer,
         verkaeuferLand: textAtPath(sellerParty, "PostalAddress", "Country", "IdentificationCode"),
+        verkaeuferSteuernummerLeer: childrenByLocal(sellerParty, "PartyTaxScheme").some((t) => childByLocal(t, "CompanyID")),
         steuervertreterUstId: childrenByLocal(childByLocal(root, "TaxRepresentativeParty"), "PartyTaxScheme").map((r) => textAtPath(r, "CompanyID")).find(Boolean) ?? null,
         kaeuferName,
         kaeuferUstId,
@@ -374,6 +381,7 @@ function extractUbl(root, isCreditNote) {
         dokumentZuschlaege: docAc.zuschlaege,
         steuerAufschluesselung,
         positionen,
+        spielraum: KEIN_SPIELRAUM,
         summen: {
             fremd: fremdforderungen(root, waehrung),
             positionenNettoSummeCent: bt106.cents,
@@ -408,7 +416,7 @@ function extractCii(root) {
     const settlement = childByLocal(tx, "ApplicableHeaderTradeSettlement");
     const typNode = childByLocal(doc, "TypeCode");
     const ausgabeDatum = pathByLocal(doc, "IssueDateTime", "DateTimeString");
-    const rohDatum = ausgabeDatum?.text?.trim();
+    const rohDatum = ausgabeDatum?.text;
     const waehrung = textAtPath(settlement, "InvoiceCurrencyCode");
     const notizen = childrenByLocal(doc, "IncludedNote").map((n) => ({
         subjectCode: textAtPath(n, "SubjectCode"),
@@ -453,7 +461,7 @@ function extractCii(root) {
         }),
     ];
     for (const ard of ciiDocRefs) {
-        const dokumentTyp = textAtPath(ard, "TypeCode")?.trim() ?? textAtPath(ard, "DocumentTypeCode")?.trim();
+        const dokumentTyp = textAtPath(ard, "TypeCode") ?? textAtPath(ard, "DocumentTypeCode");
         if (dokumentTyp === "130" || dokumentTyp === "50")
             continue;
         const bin = childByLocal(ard, "AttachmentBinaryObject") ?? childByLocal(ard, "EmbeddedDocumentBinaryObject");
@@ -483,10 +491,10 @@ function extractCii(root) {
         const idNode = childByLocal(reg, "ID");
         if (idNode?.text) {
             const scheme = idNode.attrs["schemeID"] ?? "";
-            if (scheme === "VA" || /^[A-Z]{2}/i.test(idNode.text.trim()))
-                verkaeuferUstId = idNode.text.trim();
+            if (scheme === "VA" || /^[A-Z]{2}/i.test(idNode.text))
+                verkaeuferUstId = idNode.text;
             else
-                verkaeuferSteuernummer = idNode.text.trim();
+                verkaeuferSteuernummer = idNode.text;
         }
     }
     const buyer = childByLocal(agreement, "BuyerTradeParty");
@@ -496,7 +504,8 @@ function extractCii(root) {
     const period = childByLocal(settlement, "BillingSpecifiedPeriod");
     const abrechnungszeitraumVon = normalisiereDatum(textAtPath(period, "StartDateTime", "DateTimeString"));
     const abrechnungszeitraumBis = normalisiereDatum(textAtPath(period, "EndDateTime", "DateTimeString"));
-    const docAc = parseCiiAllowanceCharges(settlement, ungueltige, "BG-20/BG-21", istExtended(textAtPath(root, "ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID")));
+    const extended = istExtended(textAtPath(root, "ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID"));
+    const docAc = parseCiiAllowanceCharges(settlement, ungueltige, "BG-20/BG-21", extended);
     const steuerAufschluesselung = [];
     for (const tt of childrenByLocal(settlement, "ApplicableTradeTax")) {
         const basis = leseBetragFeld(childByLocal(tt, "BasisAmount"), "BT-116 (BasisAmount)", ungueltige);
@@ -531,12 +540,15 @@ function extractCii(root) {
     const bt113 = leseBetragFeld(childByLocal(hms, "TotalPrepaidAmount"), "BT-113 (TotalPrepaidAmount)", ungueltige);
     const bt114 = leseBetragFeld(childByLocal(hms, "RoundingAmount"), "BT-114 (RoundingAmount)", ungueltige);
     const bt115 = leseBetragFeld(childByLocal(hms, "DuePayableAmount"), "BT-115 (DuePayableAmount)", ungueltige);
-    const lineNodes = childrenByLocal(tx, "IncludedSupplyChainTradeLineItem").filter((ln) => !istGliederungszeile(ln));
+    const alleZeilen = childrenByLocal(tx, "IncludedSupplyChainTradeLineItem");
+    // Gruppen- und Infozeilen kennt nur EXTENDED. In den übrigen Profilen zählt die amtliche Prüfung jede Zeile mit.
+    const lineNodes = alleZeilen.filter((ln) => !extended || !istGliederungszeile(ln));
     const positionen = lineNodes.map((ln, idx) => {
         const lineId = textAtPath(ln, "AssociatedDocumentLineDocument", "LineID") ?? String(idx + 1);
         const prod = childByLocal(ln, "SpecifiedTradeProduct");
         const lineAgr = childByLocal(ln, "SpecifiedLineTradeAgreement");
-        const netPrice = childByLocal(lineAgr, "NetPriceProductTradePrice");
+        // EXTENDED kennt mehrere Nettopreise. Der geltende steht in der Gruppe ohne Preisart (BT-X-618).
+        const nettopreise = childrenByLocal(lineAgr, "NetPriceProductTradePrice"), netPrice = nettopreise.find((p) => !childByLocal(p, "TypeCode")) ?? nettopreise[0];
         const chargeAmtNode = childByLocal(netPrice, "ChargeAmount");
         const einzelpreisRaw = chargeAmtNode?.text ?? null;
         const einzelpreisNettoScaled = einzelpreisRaw !== null ? parseXmlScaled(einzelpreisRaw) : null;
@@ -586,11 +598,11 @@ function extractCii(root) {
             datumFalschGeschrieben: ausgabeDatum?.attrs.format === "102" && !/^\d{8}$/.test(rohDatum ?? ""),
             verkaeuferSchemaFehlt: ohneSchema(pathByLocal(seller, "URIUniversalCommunication", "URIID")),
             kaeuferSchemaFehlt: ohneSchema(pathByLocal(buyer, "URIUniversalCommunication", "URIID")),
-            verkaeuferAdresse: ohneInhalt(seller) || !!textAtPath(seller, "URIUniversalCommunication", "URIID")?.trim(),
-            kaeuferAdresse: ohneInhalt(buyer) || !!textAtPath(buyer, "URIUniversalCommunication", "URIID")?.trim(),
+            verkaeuferAdresse: ohneInhalt(seller) || !!textAtPath(seller, "URIUniversalCommunication", "URIID"),
+            kaeuferAdresse: ohneInhalt(buyer) || !!textAtPath(buyer, "URIUniversalCommunication", "URIID"),
             zahlung: !!childByLocal(settlement, "SpecifiedTradeSettlementPaymentMeans"),
             kontaktFehlt: ohneInhalt(seller) ? [] : !childByLocal(seller, "DefinedTradeContact") ? ["gruppe"] : [["name", ["PersonName"]], ["telefon", ["TelephoneUniversalCommunication", "CompleteNumber"]], ["email", ["EmailURIUniversalCommunication", "URIID"]]]
-                .filter(([was, pfad]) => !textAtPath(seller, "DefinedTradeContact", ...pfad)?.trim() && !(was === "name" && textAtPath(seller, "DefinedTradeContact", "DepartmentName")?.trim())).map(([was]) => was),
+                .filter(([was, pfad]) => !textAtPath(seller, "DefinedTradeContact", ...pfad) && !(was === "name" && textAtPath(seller, "DefinedTradeContact", "DepartmentName"))).map(([was]) => was),
             ungueltigeUblBelege: [],
         },
         wurzelZeile: root.line,
@@ -598,7 +610,7 @@ function extractCii(root) {
         geschaeftsprozessId: textAtPath(ctx, "BusinessProcessSpecifiedDocumentContextParameter", "ID"),
         rechnungsnummer: textAtPath(doc, "ID"),
         ausstellungsdatum: ausgabeDatum?.attrs.format === "102" && !/^\d{8}$/.test(rohDatum ?? "") ? null : normalisiereDatum(rohDatum),
-        typcode: typNode?.text?.trim() || null,
+        typcode: typNode?.text || null,
         typcodeZeile: typNode?.line ?? root.line,
         waehrung,
         kaeuferreferenz: textAtPath(agreement, "BuyerReference"),
@@ -609,6 +621,7 @@ function extractCii(root) {
         verkaeuferUstId,
         verkaeuferSteuernummer,
         verkaeuferLand: textAtPath(seller, "PostalTradeAddress", "CountryID"),
+        verkaeuferSteuernummerLeer: childrenByLocal(seller, "SpecifiedTaxRegistration").some((t) => childByLocal(t, "ID")),
         steuervertreterUstId: childrenByLocal(childByLocal(agreement, "SellerTaxRepresentativeTradeParty"), "SpecifiedTaxRegistration").map((r) => textAtPath(r, "ID")).find(Boolean) ?? null,
         kaeuferName,
         kaeuferUstId,
@@ -619,7 +632,12 @@ function extractCii(root) {
         dokumentZuschlaege: docAc.zuschlaege,
         steuerAufschluesselung,
         positionen,
+        spielraum: extended ? {
+            positionen: alleZeilen.length, nachlaesse: docAc.nachlaesse.length, zuschlaege: docAc.zuschlaege.length,
+            gesamt: positionen.length + docAc.nachlaesse.length + docAc.zuschlaege.length,
+        } : KEIN_SPIELRAUM,
         summen: {
+            fremd: extended ? betraegeFuerDritte(settlement, ungueltige) : null,
             positionenNettoSummeCent: bt106.cents,
             positionenNettoZeile: bt106.zeile,
             nachlaesseSummeCent: bt107.cents,
@@ -642,13 +660,33 @@ function extractCii(root) {
         },
     };
 }
-/** ZUGFeRD EXTENDED kennt Angaben über die EN 16931 hinaus, zum Beispiel Versandkosten als eigene Gruppe. */
+/** ZUGFeRD EXTENDED kennt Angaben über die EN 16931 hinaus, zum Beispiel Versandkosten als eigene Gruppe. „extended-ctc-fr“ ist die französische Fassung: derselbe Aufbau, eigene Zusatzregeln. */
 export function istExtended(profil) {
-    return /:extended$|(?:zugferd|factur-x).*extended/i.test(profil?.trim() ?? "");
+    return /:extended(?:-ctc-fr)?$|(?:zugferd|factur-x).*extended/i.test(profil ?? "");
 }
-/** Gruppen- und Infozeilen in ZUGFeRD EXTENDED gliedern die Rechnung, ihr Betrag zählt nicht mit. */
+/** ZUGFeRD BASIC kennt weniger Felder als die EN 16931 und hat ein eigenes Schema. */
+export function istBasic(profil) {
+    return /:basic$/i.test(profil ?? "");
+}
+/** Währungen ohne Cent, etwa der Yen: Das Profil EXTENDED rechnet dort in ganzen Einheiten (Liste aus BR-FXEXT-S-09b). */
+const OHNE_CENT = new Set("BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF".split(" "));
+/**
+ * Der Steuerbetrag, den eine Zeile der Aufschlüsselung haben müsste, und um wie viele Cent sie davon abweichen darf, bevor ein Befund erscheint:
+ * einer, in EXTENDED beim Regelsteuersatz eine kleinste Geldeinheit je Posten derselben Kategorie und desselben Satzes (BR-FXEXT-S-09b).
+ */
+export function steuerErwartet(inv, zeile, basisCent, satzScaled) {
+    if (zeile.kategorie !== "S" || !istExtended(inv.profilId))
+        return { cent: prozentAufCent(basisCent, satzScaled), spielraum: 1 };
+    const posten = [...inv.positionen, ...inv.dokumentNachlaesse, ...inv.dokumentZuschlaege].filter((p) => p.steuerKategorie === "S" && p.steuersatzScaled === satzScaled).length;
+    const einheit = OHNE_CENT.has(inv.waehrung ?? "") ? 100 : 1;
+    // Die Regel rundet wie XPath: Die Hälfte geht immer nach oben, aus -9,595 wird -9,59.
+    const nenner = BigInt(200 * einheit) * SCALE, zaehler = BigInt(2 * basisCent) * satzScaled + nenner / BigInt(2), ganz = zaehler / nenner;
+    return { cent: Number(zaehler < BigInt(0) && zaehler % nenner !== BigInt(0) ? ganz - BigInt(1) : ganz) * einheit, spielraum: Math.max(1, posten) * einheit };
+}
+/** Gruppen- und Infozeilen in ZUGFeRD EXTENDED gliedern die Rechnung, ihr Betrag zählt nicht mit. Das gilt auch für unbekannte und leere Zeilenarten; ein kleingeschriebenes „detail“ ist nur ein Schreibfehler. */
 export function istGliederungszeile(position) {
-    return ["GROUP", "INFORMATION"].includes(textAtPath(position, "AssociatedDocumentLineDocument", "LineStatusReasonCode")?.trim() ?? "");
+    const art = childByLocal(childByLocal(position, "AssociatedDocumentLineDocument"), "LineStatusReasonCode");
+    return Boolean(art) && art.text.toUpperCase() !== "DETAIL";
 }
 /**
  * Formate, die umsatzsteuerlich keine E-Rechnung sind: die Profile MINIMUM und BASIC WL und, ohne Vereinbarung beider Seiten, ZUGFeRD 1.0.
@@ -659,7 +697,7 @@ function weiseAltformatAb(root) {
     if (root.localName === "CrossIndustryDocument" || root.ns.startsWith("urn:ferd:") || root.ns.includes(":CBFBUY:")) {
         throw new XmlParseError("ZUGFERD1_KEINE_ERECHNUNG", "Die Datei ist im alten Format ZUGFeRD 1.0. Es erfüllt die EN 16931 nicht und gilt umsatzsteuerlich nur dann als E-Rechnung, wenn beide Seiten es vereinbart haben (§ 14 Abs. 1 Satz 6 Nr. 2 UStG). Ohne Vereinbarung ist ZUGFeRD ab Version 2.0.1 nötig.", root.line);
     }
-    const profil = /:(minimum|basicwl)$/i.exec(textAtPath(root, "ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID")?.trim() ?? "")?.[1]?.toLowerCase();
+    const profil = /:(minimum|basicwl)$/i.exec(textAtPath(root, "ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID") ?? "")?.[1]?.toLowerCase();
     if (profil)
         throw new XmlParseError("PROFIL_KEINE_ERECHNUNG", `Das Profil ${profil === "minimum" ? "MINIMUM" : "BASIC WL"} enthält keine Rechnungspositionen und gilt umsatzsteuerlich nicht als E-Rechnung. Nötig ist mindestens das Profil BASIC.`, root.line);
 }

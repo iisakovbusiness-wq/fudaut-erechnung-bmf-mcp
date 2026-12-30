@@ -4,14 +4,17 @@
  *   //A/B          A in beliebiger Tiefe
  *   A/@x           Attribut
  *   .[B=X]         der Ausgangspunkt selbst, wenn die Bedingung gilt
- *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen
+ *   A[B/C=X,Y]     nur A, bei denen B/C einen der Werte hat; != verneint, ohne Wert zählt das Vorhandensein, ! davor das Fehlen.
+ *                  Bei Elementen zählen Leerraum am Rand und Groß- oder Kleinschreibung nicht, ein Attribut muss Zeichen für Zeichen stimmen
+ *   A[B==X]        wie A[B=X], aber Zeichen für Zeichen, auch bei Elementen
+ *   A[B?]          wie A[B], ein leeres B zählt mit
  *   A | B          beide Wege
  */
 import { ohneRand, type XmlNode } from "./xml.js";
 
 /** wert ist ohne Leerraum am Rand, roh genau so, wie es in der Datei steht. */
 export interface Treffer { knoten: XmlNode; wert: string; roh: string; attribut?: true }
-interface Bedingung { pfad: Weg[]; werte: string[] | null; verneint: boolean }
+interface Bedingung { pfad: Weg[]; werte: string[] | null; genau: boolean; verneint: boolean; auchLeer: boolean }
 interface Schritt { name: string; tief: boolean; bedingungen: Bedingung[] }
 type Weg = Schritt[];
 
@@ -28,10 +31,11 @@ function zerlege(text: string, trenner: string): string[] {
 }
 
 function bedingung(text: string): Bedingung {
-  const m = /^(!?)([^=!]+)(?:(!?)=(.*))?$/.exec(text);
+  const m = /^(!?)([^=!?]+)(\??)(?:(!?)=(.*))?$/.exec(text);
   if (!m) throw new Error("Bedingung nicht lesbar: " + text);
-  const [, fehlt, pfad = "", ungleich, werte] = m;
-  return { pfad: wege(pfad), werte: werte === undefined ? null : werte.split(",").map((w) => w.toUpperCase()), verneint: Boolean(fehlt || ungleich) };
+  const [, fehlt, pfad = "", leer, ungleich, werte] = m;
+  const genau = werte?.startsWith("=") ?? false;
+  return { pfad: wege(pfad), werte: werte === undefined ? null : werte.slice(genau ? 1 : 0).split(","), genau, verneint: Boolean(fehlt || ungleich), auchLeer: leer === "?" };
 }
 
 function weg(text: string): Weg {
@@ -51,7 +55,7 @@ function wege(text: string): Weg[] {
 
 function erfuellt(k: XmlNode, b: Bedingung): boolean {
   const funde = b.pfad.flatMap((w) => folge(k, w));
-  const ja = b.werte ? funde.some((t) => b.werte!.includes(t.wert.toUpperCase())) : funde.some(belegt);
+  const ja = b.werte ? funde.some((t) => (t.attribut || b.genau ? b.werte!.includes(t.roh) : b.werte!.some((w) => w.toUpperCase() === t.wert.toUpperCase()))) : b.auchLeer ? funde.length > 0 : funde.some(belegt);
   return ja !== b.verneint;
 }
 

@@ -166,7 +166,7 @@ export function parseXmlDocument(rawInput) {
             }
             const text = top.textParts.join("");
             top.node.text = ohneRand(text);
-            if (top.node.text && top.node.text !== text)
+            if (top.node.text !== text && (top.node.text || !top.node.children.length))
                 top.node.roh = text;
             line += countNewlines(xml, pos, gt + 1);
             pos = gt + 1;

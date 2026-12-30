@@ -4,4 +4,7 @@ config/
 suite/
 faelle/
 berichte/
+config-vorher/
+codes*/
+felder*/
 __pycache__/

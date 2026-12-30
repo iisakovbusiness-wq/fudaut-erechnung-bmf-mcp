@@ -5,6 +5,7 @@
  *   aufbau.ts            Aufbau gegen das Schema: fehlende, unbekannte, vertauschte und leere Elemente, Formate, Attribute
  *   pflicht-regeln.ts    Tabelle: was vorhanden sein muss oder fehlen muss, welche Codes gelten, was nur einmal stehen darf
  *   steuerpruefung.ts    Steuerkategorien, Steuersätze, Aufschlüsselung, Befreiungsgründe
+ *   minusnull.ts         Beträge und Steuersätze von null mit Minuszeichen (-0.00)
  *   zusammenhang.ts      Kennung, Währungen, Zeiträume, Preise, Nachkommastellen, Zahlung, Skonto, Anlagen
  *   leerraum.ts          Leerraum um Codes und Kennungen, den das amtliche Programm mitvergleicht
  *
@@ -22,6 +23,6 @@ export interface Pflichtbefund {
 /**
  * Prüft Aufbau, Pflichtangaben, Codelisten und Steueraufschlüsselung.
  * @param profil Kennung aus BT-24; XRechnung schaltet die deutschen Zusatzregeln ein, die ZUGFeRD-Profile MINIMUM und BASIC WL haben keine Positionen und gelten hier nicht als Rechnung nach EN 16931.
- * @param gemeldet Codes, die der Aufrufer schon gemeldet hat; dieselbe Lücke erscheint nur einmal.
+ * @param gemeldet Codes samt Stufe, die der Aufrufer schon gemeldet hat; dieselbe Lücke erscheint nur einmal.
  */
-export declare function pruefePflichtangaben(root: XmlNode, profil: string | null, gemeldet?: ReadonlySet<string>): Pflichtbefund[];
+export declare function pruefePflichtangaben(root: XmlNode, profil: string | null, gemeldet?: ReadonlyMap<string, string>): Pflichtbefund[];

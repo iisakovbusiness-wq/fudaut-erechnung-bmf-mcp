@@ -25,7 +25,7 @@ import { centsAlsDeutsch } from "./math.js";
 import { xmlText } from "./pdfContainer.js";
 
 export const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export const SERVER_VERSION = "2.1.0";
+export const SERVER_VERSION = "2.2.0";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 /** Kopfzeile eines Berichts: Zahl der Fehler und Warnungen, mit Zusatz, wenn kein Fehler gefunden wurde. */
@@ -171,7 +171,7 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
     {
       title: "E-Rechnung prüfen (XRechnung, ZUGFeRD, EN 16931)",
       description:
-        "Prüft eine E-Rechnung (XRechnung, ZUGFeRD-PDF oder XML nach EN 16931 in UBL oder CII): Aufbau, Pflichtangaben, Codelisten, Summen und Steueraufschlüsselung. Ein Fehler heißt, das amtliche Prüfprogramm der KoSIT nimmt die Rechnungsdaten nicht an. Umgekehrt ist ein Ergebnis ohne Fehler keine amtliche Annahme. Warnungen gehen darüber hinaus, zum Beispiel zu Abschlags- und Schlussrechnungen nach dem BMF-Schreiben vom 15.10.2026. Nicht geprüft: Zusatzregeln von Peppol, ZUGFeRD EXTENDED und CVD. Rein lokal, ohne Netzwerkzugriff.",
+        "Prüft eine E-Rechnung (XRechnung, ZUGFeRD-PDF oder XML nach EN 16931 in UBL oder CII): Aufbau, Pflichtangaben, Codelisten, Summen und Steueraufschlüsselung. Maßstab ist das amtliche Prüfprogramm der KoSIT, bei den ZUGFeRD-Profilen BASIC und EXTENDED sind es die Regeln von ZUGFeRD 2.6. Ein Fehler soll einer Ablehnung durch das zuständige Programm entsprechen. Umgekehrt ist ein Ergebnis ohne Fehler keine amtliche Annahme. Die meisten Warnungen gehen über diese Prüfung hinaus, zum Beispiel zu Abschlags- und Schlussrechnungen nach dem BMF-Schreiben vom 15.10.2026, manche kündigen eine Ablehnung an. Nicht geprüft: Zusatzregeln von Peppol, der französischen Fassung von EXTENDED und für saubere Fahrzeuge (CVD), die eigenen, strengeren Regeln von ZUGFeRD für das Profil EN 16931 und die PDF/A-Konformität. Rein lokal, ohne Netzwerkzugriff.",
       inputSchema: z.object({
         pfad: z
           .string()

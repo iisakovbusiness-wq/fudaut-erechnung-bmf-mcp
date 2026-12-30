@@ -24,3 +24,18 @@ This project contains data derived from the following works. The Apache License 
 
 4. Schema files UBL 2.1 (OASIS) and Cross Industry Invoice D16B (UN/CEFACT)
    Contained in work 2. Used in src/amtliche-daten.ts: only the names, order and number of elements and the names of attributes.
+
+5. Schema, rules and code lists of ZUGFeRD 2.6 / Factur-X 1.10.0, profiles BASIC and EXTENDED (FeRD and FNFE-MPE)
+   Taken from the Mustang project 2.27.0, https://github.com/ZUGFeRD/mustangproject, which is published under the Apache License 2.0
+   Used in src/amtliche-daten.ts: only the names, order and number of elements, the names of attributes, for EXTENDED also which of them
+   each place in the invoice requires or allows, and the code values in which these lists differ from work 3.
+   Used in src/invoiceModel.ts: only the list of currencies without decimals from one rule.
+   Used in src/pflicht-regeln.ts: only code values that EXTENDED allows, for example for languages and item attributes.
+
+6. Code lists for EN 16931, version of 15 November 2026 (European Commission)
+   https://ec.europa.eu/digital-building-blocks/sites/display/DIGITAL/Registry+of+supporting+artefacts+to+implement+EN16931
+   (c) European Union, licensed under CC BY 4.0, https://commission.europa.eu/legal-notice_en
+   Used in src/codelisten.ts: only 22 code values that are newer than the lists in work 2.
+
+The invoices in scripts/erechnung/zugferd-faelle.json are our own. Their verdicts were measured with the Mustang command line 2.27.0
+and with the KoSIT validator; the file holds the rule numbers from the reports, no rule texts.

@@ -3,6 +3,8 @@
   python faelle.py auspacken <ordner>    schreibt jede Rechnung als XML-Datei
   python faelle.py urteile <berichte>    übernimmt die Urteile aus den Berichten des KoSIT-Validators
 
+Mit --zugferd dahinter gelten beide Befehle für zugferd-faelle.json: Dort kommen die Urteile zu BASIC und EXTENDED (Namen mit ba- und ex-) von der Mustang-CLI.
+
 Aufbau eines Falls: Name, Grundrechnung, Änderungen (Stelle, gelöschte Zeichen, neuer Text), Urteil.
 Urteil leer = angenommen, „kein Szenario“ = das Programm kennt die Fassung nicht, „ohne Regel“ = abgelehnt, ohne eine Regel zu nennen,
 sonst alle Regeln aus dem Bericht, durch Leerzeichen getrennt: erst die Fehler, dann Warnungen und Hinweise.
@@ -15,6 +17,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 DATEI = Path(__file__).with_name("amtliche-faelle.json")
+ZUGFERD = DATEI.with_name("zugferd-faelle.json")
 
 def rechnung(daten: dict, fall: list) -> str:
     text = daten["basen"][fall[1]]
@@ -39,8 +42,17 @@ def urteil(bericht: Path) -> str:
     meldungen = [m.get("code") for stufe in ("error", "warning", "information") for m in wurzel.iter() if m.tag.endswith("}message") and m.get("level") == stufe]
     return " ".join(dict.fromkeys(code for code in meldungen if code)) or "ohne Regel"
 
-def main(befehl: str, ordner: Path) -> int:
-    daten = json.loads(DATEI.read_text(encoding="utf-8"))
+def urteil_zugferd(bericht: Path) -> str:
+    """Bericht der Mustang-CLI. Es zählen nur die Fehler: Ihre Rechenhinweise kennen die Spielräume des Profils EXTENDED nicht."""
+    text = bericht.read_text(encoding="utf-8", errors="replace")
+    wurzel = ET.fromstring(text[text.index("<validation"):])
+    if [e.get("status") for e in wurzel.iter("summary")][-1] == "valid":
+        return ""
+    fehler = [re.search(r"\[(?:ID )?([A-Z][A-Za-z0-9-]+)\]|(cvc-[a-z-]+[.\da-z]*)", "".join(e.itertext())) for e in wurzel.iter() if e.tag in ("error", "exception", "fatal")]
+    return " ".join(sorted({f[1] or f[2] for f in fehler if f})) or "ohne Regel"
+
+def main(befehl: str, ordner: Path, datei: Path) -> int:
+    daten = json.loads(datei.read_text(encoding="utf-8"))
     namen = [fall[0].replace("/", "+") for fall in daten["faelle"]]
     if befehl == "auspacken":
         ordner.mkdir(parents=True, exist_ok=True)
@@ -48,20 +60,23 @@ def main(befehl: str, ordner: Path) -> int:
             (ordner / f"{name}.xml").write_text(rechnung(daten, fall), encoding="utf-8", newline="\n")
         print(len(namen), "Rechnungen geschrieben")
         return 0
-    neu = {name: urteil(ordner / f"{name}-report.xml") for name in namen if (ordner / f"{name}-report.xml").exists()}
+    mustang = lambda name: datei == ZUGFERD and name.startswith(("ba-", "ex-"))
+    berichte = {name: ordner / f"{name}-{'mustang' if mustang(name) else 'report'}.xml" for name in namen}
+    neu = {name: (urteil_zugferd if mustang(name) else urteil)(bericht) for name, bericht in berichte.items() if bericht.exists()}
     if len(neu) < len(namen):
         print(len(namen) - len(neu), "Berichte fehlen, nichts geändert:", ", ".join(n for n in namen if n not in neu)[:400])
         return 1
     anders = [(name, fall[3], neu[name]) for name, fall in zip(namen, daten["faelle"]) if fall[3] != neu[name]]
     for name, fall in zip(namen, daten["faelle"]):
         fall[3] = neu[name]
-    DATEI.write_text(als_text(daten), encoding="utf-8", newline="\n")
+    datei.write_text(als_text(daten), encoding="utf-8", newline="\n")
     print(len(anders), "Urteile geändert")
     for name, vorher, nachher in anders:
         print(f"  {name}: {vorher or 'angenommen'} -> {nachher or 'angenommen'}")
     return 0
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("auspacken", "urteile"):
+    werte = [w for w in sys.argv[1:] if w != "--zugferd"]
+    if len(werte) != 2 or werte[0] not in ("auspacken", "urteile"):
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1], Path(sys.argv[2])))
+    sys.exit(main(werte[0], Path(werte[1]), ZUGFERD if "--zugferd" in sys.argv else DATEI))
