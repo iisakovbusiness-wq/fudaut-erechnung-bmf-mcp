@@ -102,7 +102,7 @@ export function parseXmlDocument(rawInput) {
             }
             else if (chunk.trim()) {
                 if (root === null && lt < 0)
-                    throw new XmlParseError("XML_KEIN_WURZELELEMENT", "Kein gültiges XML-Wurzelelement gefunden.", line);
+                    throw new XmlParseError("XML_KEIN_WURZELELEMENT", "Diese Datei enthält Text, aber keine XML-Rechnung. Prüfen Sie, ob Sie die richtige Datei gewählt haben.", line);
                 nichtWohlgeformt(root ? "Hinter dem Ende der Rechnung steht noch Text" : "Vor dem ersten Element steht Text", line + countNewlines(chunk, 0, chunk.search(/\S/)));
             }
             line += countNewlines(xml, pos, textEnde);

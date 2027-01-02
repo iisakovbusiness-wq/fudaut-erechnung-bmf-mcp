@@ -345,7 +345,7 @@ export async function checkZugferdPdfa3Xmp(input: CheckZugferdXmpInput): Promise
           code: "PDFA3_XMP_VERSION_FEHLT",
           feld: "fx:Version / zf:Version",
           zeile: fallbackVer.zeile,
-          meldung: "In den XMP-Metadaten fehlt die Version (fx:Version bzw. zf:Version) oder sie ist leer. Strenge Prüfprogramme lehnen die PDF deshalb ab. Bei JTL-Wawi läuft das unter Ticket WAWI-86919.",
+          meldung: "In den XMP-Metadaten fehlt die Version (fx:Version bzw. zf:Version) oder sie ist leer. Strenge Prüfprogramme lehnen die PDF deshalb ab. Bei JTL-Wawi ist das laut Hersteller ab 2.1.6 und 2.2.4 behoben (WAWI-90702).",
         });
       } else if (schemaSpec && !erlaubteVersionen.includes(version)) {
         befunde.push({

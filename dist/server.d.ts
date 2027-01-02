@@ -15,7 +15,7 @@ import { Pdfa3XmpCheckResult } from "./pdfa3Xmp.js";
 import { ShopwareStornoCheckResult } from "./shopwareStorno.js";
 import { GaebParseResult } from "./gaebParser.js";
 export declare const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export declare const SERVER_VERSION = "2.2.0";
+export declare const SERVER_VERSION = "2.2.1";
 /** Löst einen relativen Pfad sicher innerhalb von basisOrdner auf; weist Ausbrüche und Symlinks/Junctions nach außen ab. */
 export declare function sichereDateiImOrdner(basisReal: string, pfadEingabe: string): {
     vollPfad: string;

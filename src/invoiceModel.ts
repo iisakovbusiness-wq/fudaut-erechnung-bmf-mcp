@@ -908,7 +908,9 @@ export function extractInvoiceModel(root: XmlNode): NormalizedInvoice {
   if (root.localName === "Invoice") return extractUbl(root, false);
   if (root.localName === "CreditNote") return extractUbl(root, true);
   if (root.localName === "CrossIndustryInvoice") return extractCii(root);
-  throw new Error(
-    `Unbekanntes Rechnungs-Wurzelelement <${root.name}> in Zeile ${root.line}. Erwartet wird UBL <Invoice>, UBL <CreditNote> oder UN/CEFACT <CrossIndustryInvoice>.`,
+  throw new XmlParseError(
+    "XML_STRUKTUR_FEHLER",
+    `Diese Datei ist keine XRechnung und keine ZUGFeRD-Rechnung. Gefunden wurde <${root.name}> in Zeile ${root.line}.`,
+    root.line,
   );
 }

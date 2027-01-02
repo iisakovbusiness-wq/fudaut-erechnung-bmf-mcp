@@ -49,7 +49,7 @@ npx -y github:iisakovbusiness-wq/fudaut-erechnung-bmf-mcp check invoice.xml invo
 | Command | What it does |
 |---|---|
 | `check <file> …` | E-invoice as XML or PDF: structure, required fields, code lists, totals, VAT breakdown, XRechnung rules, part payments |
-| `check-xmp <file.pdf> …` | Metadata of a ZUGFeRD PDF: version, profile, embedded XML. A missing version is the case JTL-Wawi tracks as WAWI-86919 |
+| `check-xmp <file.pdf> …` | Metadata of a ZUGFeRD PDF: version, profile, embedded XML. PDFs from older versions of JTL-Wawi can lack the version; according to JTL this is fixed from 2.1.6 and 2.2.4 on (WAWI-90702) |
 | `check-storno <file.xml> …` | Credit notes and corrections, for example from Shopware 6: reversed signs, missing reference, rounding. No other rules |
 | `parse-gaeb <file> …` | GAEB X83, X84 or X86: recalculates the totals, prints all items with `--json` |
 

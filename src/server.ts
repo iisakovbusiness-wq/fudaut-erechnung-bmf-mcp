@@ -25,7 +25,7 @@ import { centsAlsDeutsch } from "./math.js";
 import { xmlText } from "./pdfContainer.js";
 
 export const SERVER_NAME = "fudaut-erechnung-bmf-mcp";
-export const SERVER_VERSION = "2.2.0";
+export const SERVER_VERSION = "2.2.1";
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 /** Kopfzeile eines Berichts: Zahl der Fehler und Warnungen, mit Zusatz, wenn kein Fehler gefunden wurde. */
@@ -267,7 +267,7 @@ export function createErechnungMcpServer(customRootDir?: string): McpServer {
     {
       title: "Metadaten eines ZUGFeRD- oder Factur-X-PDF prüfen",
       description:
-        "Prüft die XMP-Metadaten eines ZUGFeRD- oder Factur-X-PDF: PDF/A-3-Kennung, Versionsangabe (fehlt sie, ist das der Fall aus dem JTL-Ticket WAWI-86919), Beschreibung der ZUGFeRD-Felder (pdfaExtension:schemas), eingebettetes Rechnungs-XML und Abweichungen zwischen Metadaten, XML und erwarteten Beträgen. Keine vollständige PDF/A-Prüfung; die Rechnungsdaten selbst prüft check_bmf_2026_erechnung.",
+        "Prüft die XMP-Metadaten eines ZUGFeRD- oder Factur-X-PDF: PDF/A-3-Kennung, Versionsangabe (in PDFs aus älteren Versionen von JTL-Wawi kann sie fehlen, laut JTL behoben ab 2.1.6 und 2.2.4, WAWI-90702), Beschreibung der ZUGFeRD-Felder (pdfaExtension:schemas), eingebettetes Rechnungs-XML und Abweichungen zwischen Metadaten, XML und erwarteten Beträgen. Keine vollständige PDF/A-Prüfung; die Rechnungsdaten selbst prüft check_bmf_2026_erechnung.",
       inputSchema: z.object({
         pfad: z
           .string()
